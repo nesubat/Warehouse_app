@@ -369,7 +369,11 @@ def collect_note(text):
 
 def collect_receiver(text):
     """collect_note() as a receiver name: 'Kyle to collect', 'John Smith to collect', 'To be collected'."""
-    note = collect_note(text)
+    return _note_as_name(collect_note(text))
+
+
+def _note_as_name(note):
+    """'KYLE TO COLLECT' -> 'Kyle to collect', 'TO BE COLLECTED' -> 'To be collected'."""
     if note.endswith(" TO COLLECT"):
         return note[:-len(" TO COLLECT")].title() + " to collect"
     return note.capitalize()
@@ -391,6 +395,25 @@ def collection(dest, edit=None):
         return {'on': on, 'name': name, 'auto': False, 'suggested': named}
     auto_on = name_key(named) == KYLE
     return {'on': auto_on, 'name': named if auto_on else '', 'auto': auto_on, 'suggested': named}
+def collect_summary(consignments, pack_groups):
+    """The packs collected rather than sent, by who collects: [{'who': 'Kyle to collect', 'labels': 6,
+    'packs': [('Pack 1', 2), ('Pack 2', 4)], 'numbers': [3, 7]}] (packs: horizontal files, 'Tab 2 Pack 1' when more
+    than one tab). They have no courier label by design: counted here, never as consignments with no address."""
+    tabs = {g.get('tab_no', 1) for g in pack_groups.values()}
+    out = {}
+    for c in consignments:
+        if not c.get('collect'):
+            continue
+        row = out.setdefault(c['collect'], {'who': _note_as_name(c['collect']), 'labels': 0, 'packs': Counter(), 'numbers': []})
+        row['numbers'].append(c['number'])
+        for x in c['cartons']:
+            row['labels'] += 1
+            g = pack_groups.get(x['pack_key']) or {}
+            if g.get('pack_no') is not None:
+                row['packs'][(g.get('tab_no', 1), g['pack_no'])] += 1
+    for row in out.values():
+        row['packs'] = [((f"Tab {t} " if len(tabs) > 1 else '') + f"Pack {p}", n) for (t, p), n in sorted(row['packs'].items())]
+    return list(out.values())
 
 
 def _looks_like_address(text):
@@ -605,13 +628,16 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
         final = _apply_edit(dest, edit)
         edited = final is not dest
         postcode_from = state_from = None
-        if verified_place and 'postcode' not in edit and final['suburb'] and (final['line1'] or final['line2']):
+        # A postcode the official data filled in by itself (edit source 'official', app._postcode_fills) isn't the
+        # user's: the verified addresses come first. One typed in ✏️ is.
+        typed = 'postcode' in edit and edit.get('source') != 'official'
+        if verified_place and not typed and final['suburb'] and (final['line1'] or final['line2']):
             place = verified_place(final['suburb'], final['state'], final['country']) or {}
             pc = normalize_postcode(place.get('postcode') or '', final['country'])
             if pc and pc != final['postcode']:
                 postcode_from = (final['postcode'], pc)
                 final = {**final, 'postcode': pc}
-            if place.get('state') and not final['state'] and 'state' not in edit:
+            if place.get('state') and not final['state'] and not ('state' in edit and edit.get('source') != 'official'):
                 state_from = place['state']
                 final = {**final, 'state': place['state']}
                 postcode_from = postcode_from or (final['postcode'], final['postcode'])
@@ -647,13 +673,15 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
         c['service_code_used'] = c['service_code'] or _tidy(default_service)
         c['collection'] = collection(c['destination'], edits.get(c['id'], {}))
         c['packages'] = sum(split_count(x['packing_spec'])[0] for x in c['cartons'])
+        # Collected rather than sent (the Collect from warehouse box): no address needed, so never a missing one. The
+        # label's courier region says who collects ('KYLE TO COLLECT'); collect_summary counts them by that
+        from engine.addresses.collectors import label_text
+        c['collect'] = label_text(c['collection']['name']) if c['collection']['on'] else ''
+        for x in c['cartons']:
+            x['collect'] = c['collect']
     if skipped:
         warnings.append(f"No store / receiver name and no address, left out of the courier CSV: {'; '.join(skipped)}")
-    collected = [c for c in cons if c['collection']['on']]
-    if collected:
-        warnings.append(f"Collected from the warehouse, not in the courier CSV: "
-                        f"{', '.join(f'#{c['number']} {c['destination']['receiver']}' for c in collected)}.")
-    missing = [c for c in cons if c['no_address'] and not c['collection']['on']]
+    missing = [c for c in cons if c['no_address'] and not c['collect']]
     if missing:
         warnings.append(f"No address for {len(missing)} consignment{'s' if len(missing) != 1 else ''} "
                         f"({', '.join(f'#{c['number']} {c['destination']['receiver']}' for c in missing)}): pick a saved address "
@@ -982,7 +1010,9 @@ def write_label_map(path, cartons, consignments, reference, pdf_name, csv_name, 
             'boxes': max(1, len(box_pages(x['pack_key']))),
             'box_pages': box_pages(x['pack_key']) or [p + 1 for p in page_info['pages'].get(x['pack_key'], [])][:1],
             'excel_rows': x['excel_rows'], 'job_numbers': x['job_numbers'],
-            'reason': 'no complete delivery address',
+            # Collected rather than sent ('KYLE TO COLLECT'): no courier label by design, not a missing address
+            'reason': f"collected: {x['collect']}" if x.get('collect') else 'no complete delivery address',
+            'collect': x.get('collect', ''),
         } for x in left_out],
     }
     with open(path, 'w', encoding='utf-8') as f:

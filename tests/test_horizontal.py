@@ -5,6 +5,7 @@ and the whole Packing Labels page (upload -> preview -> generate) through Flask'
     pytest -q
 """
 import copy
+import html
 import json
 import os
 import random
@@ -65,12 +66,11 @@ def test_subgroup_codes_kept_and_shown(files):
     groups, *_ = read(final, sig=sig)
     chad = next(g for g in groups.values() if g["serial"] == "03T1P2")
     assert chad["sub_codes"] == [("1-2", "C")]
-    # With Signature Links the codes are in the label's code boxes only; the packing spec box just names the pack
-    assert chad["pack_tag"] == "PACK 2"
+    # The codes are in the label's code boxes, Signature Links or not (the packing spec box has no pack or code tag)
     assert [c["qty"] for c in chad["code_cells"]] == [chad["pack_code"], "C"]
     alone, *_ = read(final)
     chad = next(g for g in alone.values() if g["serial"] == "03T1P2")
-    assert "CODE " in chad["pack_tag"] and "1-2: C" in chad["pack_tag"]
+    assert [c["qty"] for c in chad["code_cells"]] == [chad["pack_code"], "C"]
 
 
 def test_without_code_columns_codes_come_from_signature_links_then_quantities(tmp_path):
@@ -182,6 +182,16 @@ def client(tmp_path, monkeypatch):
     for name in ("close_if_open_elsewhere", "save_if_open_elsewhere"):  # Excel-only helpers
         monkeypatch.setattr(app_module, name, lambda *a, **k: None)
     monkeypatch.setattr(app_module, "convert_legacy_excel_to_xlsx", lambda p: p)
+    # Packing Sheets runs in Excel: here it writes its two files and keeps what it was asked for (app_module.sheets_runs)
+    app_module.sheets_runs = []
+
+    def packing_sheets(file_path, original, tabs, inputs, tab_data, folder):
+        app_module.sheets_runs.append({'tabs': tabs, 'inputs': inputs, 'tab_data': tab_data})
+        for name in ("Packing Sheet_J476699.xlsx", "Signature links_J476699.xlsx"):
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(b"xlsx")
+        return "Final x.xlsx", "Packing Sheet_J476699.xlsx", "Signature links_J476699.xlsx", []
+    monkeypatch.setattr(app_module, "generate_all_outputs", packing_sheets)
     app_module.app.config["TESTING"] = True
     return app_module.app.test_client(), app_module, tmp_path / "projects"
 
@@ -278,20 +288,24 @@ def test_courier_labels_stitch_onto_their_packing_labels(client, files):
     assert fitz.open(out).page_count >= len(refs)
 
 
-def test_pack_tag_leaves_packing_spec_full_size(tmp_path):
-    """The PACK/CODE tag must not shrink the Packing Spec printed under it (they once shared a variable)."""
+def test_packing_spec_box_has_no_pack_number_and_a_long_spec_still_fits(tmp_path):
+    """The Packing Spec box (the foot row's, beside the chips) shows the spec only: no 'PACK 2' or code in it. A spec
+    too long for one line goes on two, inside the box."""
     from engine.packing_labels.packing_label_generator import generate_packing_labels
-    group = lambda tag: {"g": {"pack_spec_name": "2 x CS450320150", "store_name": "Chadstone", "receiver_name": "", "install": False,
-                               "address_1": "", "address_2": "", "suburb": "", "state": "", "postcode": "", "country": "",
-                               "pack_tag": tag, "excel_rows": [9], "items": [{"job_no": "J1-01", "qty": "1", "desc": "", "dimension": "",
-                                                                              "material": "", "install": "", "notes": "", "thumbnails": []}]}}
-    sizes = []
-    for tag in ("", "PACK 2 \u00b7 CODE C \u00b7 1-2: C"):
-        out = tmp_path / f"l{len(sizes)}.pdf"
-        generate_packing_labels(group(tag), str(out))
-        spans = [s for b in fitz.open(out)[0].get_text("dict")["blocks"] for line in b.get("lines", []) for s in line["spans"]]
-        sizes.append(max(s["size"] for s in spans if "CS450320150" in s["text"]))
-    assert sizes[0] == sizes[1] >= 18
+    for n, spec in enumerate(("2 x CS450320150", "Bespoke timber crate with foam inserts")):
+        group = {"g": {"pack_spec_name": spec, "store_name": "Chadstone", "receiver_name": "", "install": False,
+                       "address_1": "", "address_2": "", "suburb": "", "state": "", "postcode": "", "country": "",
+                       "pack_no": 2, "pack_code": "C", "excel_rows": [9],
+                       "items": [{"job_no": "J1-01", "qty": "1", "desc": "", "dimension": "", "material": "", "install": "",
+                                  "notes": "", "thumbnails": []}]}}
+        out = tmp_path / f"l{n}.pdf"
+        generate_packing_labels(group, str(out))
+        page = fitz.open(out)[0]
+        words = [w for w in page.get_text("words") if w[1] > 500]  # the foot of the label block
+        assert not any(w[4] == "PACK" for w in words)
+        box = next(d['rect'] for d in page.get_drawings() if d.get('fill') == (0, 0, 0) and d['rect'].y0 > 500)
+        inside = [w[4] for w in words if box.contains(fitz.Rect(w[:4]))]
+        assert sorted(inside) == sorted(["PACKING", "SPEC"] + spec.split())  # the whole spec, in the box
 
 
 def test_labels_carry_code_boxes_and_audit_page_is_short(client, files):
@@ -342,11 +356,11 @@ def test_page_offers_layout_blocks_and_previews_code_box_first(client, files):
     form = {"filename": app_module.secure_filename(final.name), "all_tabs": ["Spring Sale"],
             "selected_tabs": ["Spring Sale"], "header_row_Spring Sale": "8", "preview": "1"}
     page = c.post("/packing-labels/horizontal", data=form, follow_redirects=True).data.decode()
-    cell = page[page.index('id="attribute-list"'):page.index('id="attribute_order"')]
+    cell = page[page.index('class="drag-container pl-attr-list"'):page.index('class="pl-attr-order"')]
     for block in ("thumbnail", "desc", "dimension", "job_no", "barcode", "qty"):
         assert f'data-id="{block}"' in cell, block
     assert 'data-id="empty"' not in cell  # no "Empty Field" slots
-    assert 'data-id="install"' in page[page.index('id="mapped-headers-list"'):page.index('id="attribute-list"')]
+    assert 'data-id="install"' in page[page.index('class="drag-container pl-headers-pool"'):page.index('class="drag-container pl-attr-list"')]
     preview = json.loads(re.search(r"data-cells='(.*?)'", page, re.DOTALL).group(1))
     first, item = preview["items"][0], preview["items"][1]
     assert first["job_no"].startswith("Code for Pack") and not first["modules"]  # the code box: no barcode
@@ -464,16 +478,19 @@ def test_each_artwork_is_embedded_once_at_full_quality(files, tmp_path):
     assert {(doc.extract_image(x)['width'], doc.extract_image(x)['height']) for x in xrefs} == sizes  # full size kept
 
 
-def test_page_without_grouping_keeps_sheet_order_and_no_codes(client, files):
-    """'Don't group': each pack's labels in the sheet's store order, no code in the Packing Spec panel, no code boxes,
-    no dividers; the Item References (and so the CSVs and Stitch Labels) are the same as grouped."""
+def test_page_without_grouping_keeps_sheet_order_and_every_code_column(client, files):
+    """'Don't group': each pack's labels in the sheet's store order, no code in the Packing Spec panel, no dividers,
+    but every label keeps its code boxes ('Code for Pack …' is a column of the pack: none is left off, Signature Links
+    or not); the Item References (and so the CSVs and Stitch Labels) are the same as grouped."""
     final, sig, _ = files
     folder = run_page(client, final, sig, extra={"label_grouping": "store", "code_dividers": "1"})  # dividers ignored
     names = os.listdir(folder)
     doc = fitz.open(folder / next(n for n in names if n.startswith("Packing Labels Only")))
     labelmap = json.load(open(folder / next(n for n in names if n.endswith(".labelmap.json"))))
-    labels = [p.get_text() for p in doc if "PACKING SPEC" in p.get_text() and "PACK AUDIT" not in p.get_text()]
-    assert labels and not any(" CODE " in t or "Code for Pack" in t for t in labels)
+    labels = [" ".join(p.get_text().split()) for p in doc if "PACKING SPEC" in " ".join(p.get_text().split()) and "PACK AUDIT" not in p.get_text()]
+    assert labels and not any(" CODE " in t for t in labels)
+    assert all("Code for Pack" in t for t in labels)
+    assert any("Code for pack 2: 1-2" in t for t in labels)  # the sub-group code column too
     packs = [pk for store in labelmap["stores"].values() for pk in store]
     label_pages = {p for pk in packs for p in pk["pdf_pages"]}
     blocks = {serial_of(pk["open360_code"])[2:] for pk in packs}  # 'T1P2': one audit page per tab and pack
@@ -666,7 +683,7 @@ def test_kinds_and_item_number_rows_go_in_the_item_box_by_default(client, tmp_pa
     form = {"filename": app_module.secure_filename(FINAL), "all_tabs": ["Spring Sale"], "selected_tabs": ["Spring Sale"],
             "header_row_Spring Sale": "8", "preview": "1"}
     page = c.post("/packing-labels/horizontal", data=form, follow_redirects=True).data.decode()
-    layout = page[page.index('id="attribute-list"'):page.index('id="attribute_order"')]
+    layout = page[page.index('class="drag-container pl-attr-list"'):page.index('class="pl-attr-order"')]
     order = re.findall(r'data-id="([^"]+)"', layout)
     assert order.index("desc") + 1 == order.index("row_5") and order.index("dimension") + 1 == order.index("row_2")
     assert "row_1" not in order and 'data-id="row_1"' in page  # Finish waits on the left
@@ -692,10 +709,118 @@ def test_packing_labels_left_without_a_courier_label_are_listed_with_their_pages
     assert len(missing) == 3 and all(m["page"] for m in missing)
     doc = fitz.open(out)
     for m in missing:  # the page named is that packing label, with no courier label on it
-        text = doc[m["page"] - 1].get_text()
+        text = " ".join(doc[m["page"] - 1].get_text().split())
         assert m["store"] in text and "PACKING SPEC" in text
     report = "".join(doc[n].get_text() for n in range(result["report_pages"]))
     assert all(f"{m['slot']} - page {m['page']}" in report.replace("\n", " ") for m in missing)
+
+
+def test_packs_to_be_collected_are_never_without_a_courier_label(client, files):
+    """Carindale's address says 'Kyle collect from warehouse': its labels get no courier label by design, so a stitch
+    with every courier label that came counts them as 'Kyle to collect', not 'Without a courier label', and the
+    matching page doesn't wait for them. A label map made before it said so is read off the labels' yellow panel."""
+    import csv
+    import openpyxl
+    from engine.packing_labels.label_stitcher import stitch
+    final, sig, _ = files
+    wb = openpyxl.load_workbook(final)
+    ws = wb["Spring Sale"]
+    header = {str(ws.cell(row=8, column=c).value or '').strip(): c for c in range(1, ws.max_column + 1)}
+    row = next(r for r in range(1, ws.max_row + 1) if ws.cell(row=r, column=1).value == "Carindale")
+    ws.cell(row=row, column=header["Address 1"], value="Kyle collect from warehouse")
+    for name in ("Suburb", "State", "Postcode"):
+        ws.cell(row=row, column=header[name]).value = None
+    wb.save(final)
+    folder = run_page(client, final, sig)
+    names = os.listdir(folder)
+    map_path = folder / next(n for n in names if n.endswith(".labelmap.json"))
+    labelmap = json.load(open(map_path))
+    assert [x["collect"] for x in labelmap["not_in_courier_csv"]] == ["KYLE TO COLLECT"]
+    rows = list(csv.DictReader(open(folder / next(n for n in names if n.endswith("Open360.csv")), encoding="utf-8")))
+    courier = fitz.open()
+    for ref in [r["Item Reference"] for r in rows for _ in range(int(r["Item Quantity"] or 1))]:
+        courier.new_page(width=288, height=432).insert_text((20, 300), f"Item Ref: {ref}", fontsize=10)
+    older = {**labelmap, "not_in_courier_csv": [{k: v for k, v in x.items() if k != "collect"}
+                                                for x in labelmap["not_in_courier_csv"]]}
+    for n, lm in enumerate((labelmap, older)):
+        out = folder / f"Complete {n}.pdf"
+        result = stitch(str(folder), lm, [("courier.pdf", courier.tobytes())], str(out))
+        assert result["without_label"] == [] and result["complete"]
+        assert not result["session"]["waiting"]
+        report = " ".join(" ".join(fitz.open(out)[p].get_text().split()) for p in range(result["report_pages"]))
+        assert "Kyle to collect 1 label" in report.replace(":", "")
+
+
+def _courier_pdf(refs, note=""):
+    """A courier label PDF: one page per Item Reference (note: more text, e.g. a new consignment number)."""
+    doc = fitz.open()
+    for ref in refs:
+        doc.new_page(width=288, height=432).insert_text((20, 300), f"Item Ref: {ref} {note}", fontsize=10)
+    return doc.tobytes()
+
+
+def test_each_stitch_builds_on_an_earlier_one_and_a_pack_booked_again_is_asked_about(client, files):
+    """Courier labels that come in batches: each stitch keeps its own Complete Labels and builds on the latest one by
+    default (its labels stay, the new PDF fills the rest), with a history of what was placed and what's left; a pack
+    an earlier stitch labelled that gets another courier label waits for 'new' or 'keep' before Finalise; a stitch
+    can be built on an older one."""
+    import csv
+    import io as io_module
+    c, app_module, projects = client
+    final, sig, _ = files
+    folder = run_page(client, final, sig)
+    names = os.listdir(folder)
+    rows = list(csv.DictReader(open(folder / next(n for n in names if n.endswith("Open360.csv")), encoding="utf-8")))
+    refs = [r["Item Reference"] for r in rows for _ in range(int(r["Item Quantity"] or 1))]
+    first, rest = refs[:4], refs[4:]
+
+    def stitch_page(pdf_name, data, **form):
+        return c.post(f"/stitch/{folder.name}", data={"labels": (io_module.BytesIO(data), pdf_name), **form},
+                      content_type="multipart/form-data", follow_redirects=True).data.decode()
+
+    def finalise(**body):
+        r = c.post(f"/stitch/{folder.name}/finalise", json={"matches": {}, "add_unmatched": True, **body})
+        if r.status_code == 202:
+            assert app_module.STITCH_DONE[str(folder)].wait(30)
+        return r
+
+    def history():
+        lm = app_module._stitch_project(folder.name)[2]
+        return app_module._history(str(folder), lm)
+
+    # 1. The first batch: the rest are still to come, so the matching page; Finalise makes stitch 1
+    page = stitch_page("batch-a.pdf", _courier_pdf(first))
+    assert "Match Courier Labels" in page
+    assert finalise().status_code == 202
+    (one,) = history()
+    assert one["base"] is None and one["placed"] == 4 and len(one["remaining"]) == len(rest)
+    # 2. The rest, on top of stitch 1 (the default): everything placed, straight away
+    batch_b = _courier_pdf(rest)
+    page = stitch_page("batch-b.pdf", batch_b)
+    assert "placed</h2>" in page
+    one, two = history()
+    assert two["base"] == 1 and two["placed"] == len(refs) and two["new"] == len(rest) and two["remaining"] == []
+    assert (folder / one["output"]).exists() and (folder / two["output"]).exists()  # every stitch's file is kept
+    assert "Stitch 2" in c.get(f"/stitch/{folder.name}").data.decode()
+    # 3. One pack booked again: asked about, and Finalise waits for the choice
+    page = stitch_page("batch-c.pdf", _courier_pdf(refs[:1], "Consignment 99 rebooked"))
+    assert "Booked again" in page
+    session = json.load(open(app_module._run_file(str(folder), "session"), encoding="utf-8"))
+    (again,) = session["rebooked"]
+    assert again["earlier"]["file"] == "batch-a.pdf" and again["new"]["file"] == "batch-c.pdf" and again["choice"] is None
+    r = finalise()
+    assert r.status_code == 400 and "booked again" in r.get_json()["error"]
+    assert finalise(rebook={again["new"]["key"]: "new"}).status_code == 202
+    three = history()[-1]
+    assert three["base"] == 2 and three["rebook"] == {again["new"]["key"]: "new"} and three["new"] == 1
+    lm = app_module._stitch_project(folder.name)[2]
+    plan = app_module.plan_stitch(str(folder), lm, app_module._courier_pdfs(str(folder), [f for l in three["layers"] for f in l]),
+                                  None, three["layers"], three["rebook"])
+    assert next(p for p in plan["placed"] if p["item_reference"] == again["slot"])["file"] == "batch-c.pdf"
+    # 4. Built on stitch 1 instead: batch B again fills the rest; batch C isn't in it
+    stitch_page("batch-b.pdf", batch_b, base="1")  # the same file again: kept once, under its own name
+    four = history()[-1]
+    assert four["base"] == 1 and four["layers"] == [["batch-a.pdf"], ["batch-b.pdf"]] and four["remaining"] == []
 
 
 def test_units_on_no_label_say_which_cells(tmp_path):
@@ -762,8 +887,139 @@ def test_labels_from_a_packing_sheets_project_are_saved_in_that_project(client, 
     assert any(n.endswith("Open360.csv") for n in new) and any(n.endswith(".courier.json") for n in new)
     assert not (projects / filename).exists()  # the copy made for the page went
     assert not any(n.startswith("Used for labels") for n in new)  # unchanged: no copy kept
+    assert app_module.sheets_runs == []  # the project has its Packing Sheet and Signature Links already
     page = c.get("/").data.decode()
     assert "Stitch Labels" in page and "Create OpenFreight CSV" in page and "Label Shuffler" in page
+
+
+def _run_without_signature(client, final, project, extra=None):
+    """The page with a distribution file and no Signature Links file: scan, preview (header row 8), Generate.
+    Returns (project folder, preview page, result page)."""
+    c, app_module, projects = client
+    with open(final, "rb") as f:
+        c.post("/packing-labels/horizontal", data={"file": (f, final.name)}, content_type="multipart/form-data",
+               follow_redirects=True)
+    form = {"filename": app_module.secure_filename(final.name), "all_tabs": ["Spring Sale", "Easter"],
+            "selected_tabs": ["Spring Sale", "Easter"], "header_row_Spring Sale": "8", "header_row_Easter": "8"}
+    preview = c.post("/packing-labels/horizontal", data={**form, "preview": "1"}, follow_redirects=True).data.decode()
+    gen = {**form, "generate": "1", "who_pays": "S", "service_code": app_module.SERVICE_STORE.services()[0]['code'],
+           "reference": "J476699", "project_name": project, "courier_csv": ["open360"],
+           "attribute_order": "thumbnail,desc,dimension,job_no,barcode,qty", **(extra or {})}
+    result = c.post("/packing-labels/horizontal", data=gen, follow_redirects=True).data.decode()
+    assert "Labels Successfully Generated" in result, result[:1500]
+    folder = next(p for p in projects.iterdir() if p.is_dir() and p.name.startswith(project))
+    return folder, preview, result
+
+
+@pytest.mark.parametrize("grouping", ["code", "store"])
+def test_labels_without_signature_links_also_make_the_packing_sheet_and_signature_links(client, tmp_path, grouping):
+    """No Signature Links file sent: Packing Sheets runs on the file too (every pack of each tab, from the layout the
+    labels were read with), whatever the label order, and its Packing Sheet and Signature Links go into the project."""
+    c, app_module, projects = client
+    final = tmp_path / "Spring rollout.xlsx"
+    build_final_file(final, codes=False)
+    folder, _, result = _run_without_signature(client, final, f"Raw {grouping}", {"label_grouping": grouping})
+    (run,) = app_module.sheets_runs
+    assert run["tabs"] == ["Spring Sale", "Easter"]
+    spring = run["inputs"]["Spring Sale"]
+    assert (spring["start"], spring["job"], spring["store"]) == ("H8", "J7", "A")  # first Packing Spec, first job number
+    assert spring["selected_packs"] == ["1", "2"] and run["inputs"]["Easter"]["job"] == "I7"
+    names = os.listdir(folder)
+    assert "Packing Sheet_J476699.xlsx" in names and "Signature links_J476699.xlsx" in names
+    assert not any(n.startswith("Final ") for n in names)  # only the two files
+    assert "Download Packing Sheet" in result and "Download Signature Links" in result
+    assert any(n.startswith("Packing Labels Only") for n in names)  # the labels as ever
+
+
+def test_labels_with_signature_links_make_no_packing_sheet(client, files):
+    c, app_module, projects = client
+    final, sig, _ = files
+    folder = run_page(client, final, sig)
+    assert app_module.sheets_runs == [] and not any(n.startswith("Packing Sheet") for n in os.listdir(folder))
+
+
+def test_a_final_file_without_its_signature_links_isnt_coded_again(client, tmp_path):
+    """A Final file (code columns in already) sent without its Signature Links: no Packing Sheet made from it (its codes
+    would be coded again); the result page says why."""
+    c, app_module, projects = client
+    final = tmp_path / "Final J476699 Spring rollout.xlsx"
+    build_final_file(final)
+    _, _, result = _run_without_signature(client, final, "Final run")
+    assert app_module.sheets_runs == []
+    assert "already has packing-sheet code columns" in result
+
+
+def test_blueprint_preview_comes_first_with_each_packs_columns(client, tmp_path):
+    """Horizontal labels: a Blueprint Preview per tab, as Packing Sheets shows it, before the Data Previews."""
+    c, app_module, projects = client
+    final = tmp_path / "Spring rollout.xlsx"
+    build_final_file(final, codes=False)
+    _, preview, _ = _run_without_signature(client, final, "Blueprint")
+    text = " ".join(re.sub(r"<[^>]+>", " ", preview).split())
+    assert text.index("Blueprint Previews") < text.index("Data Previews")
+    assert "Last Column: Q" in text and "Last Row: 16" in text and "Total Stores: 8" in text
+    assert "Packaging stocks are in H to I." in text and "1 spans from J to N" in text and "2 spans from O to Q" in text
+    assert "more than one pack group" not in text  # no job number is in two packs
+
+
+SHARED = "J476699-01 is in Spring Sale | Pack 1, Spring Sale | Pack 2, Easter | Pack 1"
+
+
+def _shared_job_file(path):
+    """The sample file (no code columns) with J476699-01, pack 1's first item, also on pack 2's first item (O7) and on
+    Easter's first item (I7): one job number in three pack groups, two tabs."""
+    import openpyxl
+    build_final_file(path, codes=False)
+    wb = openpyxl.load_workbook(path)
+    wb["Spring Sale"]["O7"] = "J476699-01"
+    wb["Easter"]["I7"] = "J476699-01"
+    wb.save(path)
+
+
+def _text(page):
+    return " ".join(re.sub(r"<[^>]+>", " ", page).split())
+
+
+def test_blueprint_previews_warn_about_a_job_number_in_more_than_one_pack(client, tmp_path):
+    """The download page's warning, on both Blueprint Previews before anything is made: horizontal labels and
+    Packing Sheets name the same job number and the same pack groups, across tabs. Generate isn't locked by it."""
+    c, app_module, projects = client
+    final = tmp_path / "Spring rollout.xlsx"
+    _shared_job_file(final)
+    with open(final, "rb") as f:
+        c.post("/packing-labels/horizontal", data={"file": (f, final.name)}, content_type="multipart/form-data",
+               follow_redirects=True)
+    form = {"filename": app_module.secure_filename(final.name), "all_tabs": ["Spring Sale", "Easter"],
+            "selected_tabs": ["Spring Sale", "Easter"], "header_row_Spring Sale": "8", "header_row_Easter": "8"}
+    labels = _text(c.post("/packing-labels/horizontal", data={**form, "preview": "1"}, follow_redirects=True).data.decode())
+    assert "These job numbers appear in more than one pack group" in labels and SHARED in labels
+    assert labels.index(SHARED) < labels.index("Data Previews")  # with the Blueprint Previews, at the top
+
+    sheets = _text(c.post("/preview", data={
+        "filename": app_module.secure_filename(final.name), "all_tabs": ["Spring Sale", "Easter"],
+        "selected_tabs": ["Spring Sale", "Easter"], "start_Spring Sale": "H8", "job_Spring Sale": "J7",
+        "store_Spring Sale": "A", "start_Easter": "H8", "job_Easter": "I7", "store_Easter": "A"},
+        follow_redirects=True).data.decode())
+    assert "These job numbers appear in more than one pack group" in sheets and SHARED in sheets
+    assert sheets.index("Blueprint Previews") < sheets.index(SHARED) < sheets.index("Spring Sale Last Column")
+    assert "Cannot Generate" not in sheets and "Generate Packing Sheet" in sheets
+
+
+def test_pack_job_numbers_keep_each_packs_own_once():
+    """Packing Sheets' job numbers per pack: blank cells skipped, a job number twice in one pack kept once (that's
+    two kinds, not a shared job number); one in two packs is what's warned about."""
+    from engine.packing_sheets.matrix_engine import pack_job_numbers, job_groups, find_shared_job_numbers
+    row = [None, "J1-01", " J1-02 ", "", "J1-02", "J1-01", None]
+    cols, packs = pack_job_numbers(row, [{"name": "1", "start": 2, "end": 5}, {"name": "2", "start": 6, "end": 8}])
+    assert packs == [("1", ["J1-01", "J1-02"]), ("2", ["J1-01"])]
+    assert cols == {2: "J1-01", 3: "J1-02", 5: "J1-02", 6: "J1-01"}
+    assert find_shared_job_numbers(job_groups("Tab", packs)) == ["J1-01 is in Tab | Pack 1, Tab | Pack 2"]
+
+
+def test_packing_sheets_file_names_use_the_job_number_itself():
+    from engine.packing_sheets.matrix_engine import file_job
+    assert file_job("J481189-01") == file_job("J481189-001") == file_job("J481189") == "J481189"
+    assert file_job("Window decal") == "Window decal"  # not a job number: as written
 
 
 def _into_project_form(c, app_module, folder, final):
@@ -1048,7 +1304,6 @@ def test_two_label_runs_in_one_project_are_stitched_apart(client, files):
     assert "This project has labels from 2 runs" in page and "stitching this one" in page
     c.get(f"/stitch/{folder.name}?run={first}")
     assert app_module._current_run(str(folder)) == first and app_module._run_file(str(folder), "session") == str(earlier)
-    assert app_module._remove_old_labels(str(folder), keep="new.pdf", only=set()) == []
     assert (folder / "Complete Labels 1 - first.pdf").exists()  # another run's Complete Labels: never removed
     kinds, _ = app_module._courier_csvs(str(folder), os.listdir(folder))
     assert list(kinds) == ["openfreight"]  # the newest run made only OpenFreight: Open360 is offered for it
@@ -1256,3 +1511,198 @@ def test_sub_group_reads_packs_whose_names_have_quotes(client, monkeypatch):
         f"start_item_{tab}_{pack}[]": ["1", "4"], f"end_item_{tab}_{pack}[]": ["3", "6"]})
     assert r.status_code == 302
     assert got == {tab: {"item_row": 9, "packs": {pack: [[1, 3], [4, 6]]}}}
+
+
+def _highpoint_file(tmp_path, other_address=False, clear=("Spring Sale", "Easter")):
+    """The sample Final file + Signature Links with Highpoint's postcode cleared (F10) in the tabs named;
+    other_address: Easter's Highpoint at another street too (one store at two addresses)."""
+    import openpyxl
+    final, sig = tmp_path / FINAL, tmp_path / SIG
+    codes = build_final_file(final)
+    build_signature_links(sig, codes)
+    wb = openpyxl.load_workbook(final)
+    for tab in clear:
+        assert wb[tab]["A10"].value == "Highpoint" and wb[tab]["D10"].value == "Maribyrnong"
+        wb[tab]["F10"] = None
+    if other_address:
+        wb["Easter"]["C10"] = "Shop 9, Highpoint Shopping Centre"
+    wb.save(final)
+    return final, sig
+
+
+def _preview_page(client, final, sig):
+    c, app_module, projects = client
+    with open(final, "rb") as f, open(sig, "rb") as s:
+        c.post("/packing-labels/horizontal", data={"file": (f, final.name), "signature_file": (s, sig.name)},
+               content_type="multipart/form-data", follow_redirects=True)
+    form = {"filename": app_module.secure_filename(final.name), "all_tabs": ["Spring Sale", "Easter"],
+            "selected_tabs": ["Spring Sale", "Easter"], "header_row_Spring Sale": "8", "header_row_Easter": "8"}
+    return form, c.post("/packing-labels/horizontal", data={**form, "preview": "1"}, follow_redirects=True).data.decode()
+
+
+def _generate(client, form, edits=None, extra=None, page=False):
+    """Generate from the preview's form; the Open360 CSV's text (page: (folder, result page) instead)."""
+    c, app_module, projects = client
+    gen = {**form, "generate": "1", "who_pays": "S", "service_code": app_module.SERVICE_STORE.services()[0]['code'],
+           "reference": "J476699", "project_name": "Spring rollout", "courier_csv": ["open360"],
+           "attribute_order": "thumbnail,desc,dimension,job_no,barcode,qty", "consignment_edits": json.dumps(edits or {}),
+           **(extra or {})}
+    r = c.post("/packing-labels/horizontal", data=gen, follow_redirects=True).data.decode()
+    assert "Labels Successfully Generated" in r, r[:1500]
+    folder = next(p for p in projects.iterdir() if p.is_dir())
+    if page:
+        return folder, r
+    return open(folder / next(n for n in os.listdir(folder) if n.endswith("Open360.csv")), encoding="utf-8").read()
+
+
+def _official_data(monkeypatch, app_module, fills):
+    """Official data that knows only the suburbs in fills ({SUBURB: (fill, why)}) and finds every address fine."""
+    ref = app_module.address_reference
+    monkeypatch.setattr(ref, "available", lambda: True)
+    monkeypatch.setattr(ref, "postcode_for", lambda suburb, state='', country='': fills.get(suburb.upper(), (None, '')))
+    monkeypatch.setattr(ref, "assess", lambda a: {'level': 'ok', 'message': '', 'fields': {}, 'options': [], 'country': 'AU'})
+
+
+def test_a_postcode_the_official_data_is_sure_of_is_filled_in_and_one_it_isnt_says_why(client, tmp_path, monkeypatch):
+    """A suburb with no postcode: filled in from the official data when it's one place with one postcode, tagged
+    "Postcode filled" (not "Edited") and sent back with the page; Generate puts it in the courier CSV. One it can't be
+    sure of keeps "No address" and says why under the address."""
+    c, app_module, projects = client
+    final, sig = _highpoint_file(tmp_path)
+    _official_data(monkeypatch, app_module, {"MARIBYRNONG": ({'postcode': '3032', 'state': 'VIC', 'place': 'MARIBYRNONG VIC 3032'}, '')})
+    form, preview = _preview_page(client, final, sig)
+    row = preview[preview.index('Highpoint</span>') - 3000:preview.index('Highpoint</span>') + 6000]
+    assert 'pl-tag-filled" title="From the official data: MARIBYRNONG VIC 3032' in row
+    shown = r'pl-tag-filled" title="[^"]*">Postcode filled'  # the tag, not hidden
+    assert len(re.findall(shown, preview)) == 1 and re.search(shown, row) and "No address —" not in row
+    edits = json.loads(html.unescape(re.search(r'name="consignment_edits" value="([^"]*)"', preview).group(1)))
+    filled = [e for e in edits.values() if e.get('source') == 'official']
+    assert len(filled) == 1 and filled[0]['postcode'] == '3032'  # one Excel address, in both tabs
+    rows = _generate(client, form)  # the page's edits not sent: Generate fills it the same way
+    assert re.search(r"02T2P1[A-Z]{4} Highpoint", rows) and "3032" in rows
+
+    # Not sure: left to the user, with the reason
+    _official_data(monkeypatch, app_module, {"MARIBYRNONG": (None, "There's a MARIBYRNONG in NSW, VIC: put in the state, or pick one below")})
+    _, preview = _preview_page(client, final, sig)
+    assert "Postcode not filled in: There&#39;s a MARIBYRNONG in NSW, VIC" in preview
+    assert not re.search(shown, preview)
+
+
+def test_item_cards_are_named_as_the_packing_label_prints_the_store(client, files):
+    final, sig, _ = files
+    form, preview = _preview_page(client, final, sig)
+    assert "03T1P2. Chadstone" in preview and "01T2P1. Corio Village" in preview  # serial T tab P pack. store
+    assert "Label 1 - Chadstone" not in preview
+
+
+def test_the_state_filter_offers_flash_nsw_by_postcode(client, files):
+    final, sig, _ = files
+    _, preview = _preview_page(client, final, sig)
+    # The State filter (like Excel's) gets the courier areas, shown above its states (script.js section 30)
+    found = re.search(r'data-filter="state" data-regions="([^"]*)"', preview)
+    regions = json.loads(html.unescape(found.group(1)))
+    flash = next(r for r in regions if r['id'] == 'flash-nsw')
+    assert flash['name'] == 'Flash-NSW' and [2000, 2239] in flash['postcodes']
+    assert 'data-postcode="3214"' in preview  # each row's postcode, for the filter
+
+
+def test_keep_lists_an_address_without_a_postcode_and_generate_merges_what_the_page_merged(client, tmp_path, monkeypatch):
+    """One store at two addresses, one without a postcode: the Keep list offers both (that one marked), so it's never
+    an empty box. Merge into one is done on the page (no preview); the edits it makes go with Generate, which makes
+    them one consignment at the kept address."""
+    c, app_module, projects = client
+    final, sig = _highpoint_file(tmp_path, other_address=True, clear=("Easter",))
+    _official_data(monkeypatch, app_module, {})
+    form, preview = _preview_page(client, final, sig)
+    head = preview[preview.index('class="pl-group-row'):]
+    head = head[:head.index('</tr>')]
+    options = re.findall(r'<option value="\d+">([^<]*)</option>', head)
+    assert "Rosamond Rd" in options[0] and "(no postcode)" not in options[0]  # a complete address picked to start with
+    assert any("Shop 9, Highpoint Shopping Centre" in o and o.endswith("(no postcode)") for o in options)
+    group = json.loads(html.unescape(re.search(r'pl-group-merge" data-group="([^"]*)"', head).group(1)))
+    keep = next(m for m in group if not m['no_address'])
+    edits = {sid: {**keep['fields'], 'checked': True} for m in group for sid in m['sources']}  # what the page sends
+    rows = _generate(client, form, edits)
+    easter = next(line for line in rows.splitlines() if re.search(r"02T2P1[A-Z]{4} Highpoint", line))
+    assert "3032" in easter and "Rosamond" in easter  # in the CSV, at the kept address
+
+
+def test_each_tab_has_its_own_cell_layout_and_live_preview(client, files):
+    """A cell layout per tab (its rows of the file differ from another tab's): each with its own blocks, order field
+    and live preview of its own first package group; Generate draws each tab's packs with that tab's layout."""
+    c, app_module, projects = client
+    final, sig, _ = files
+    form, preview = _preview_page(client, final, sig)
+    assert preview.count('class="pl-configurator"') == 2
+    assert 'name="attribute_order::Spring Sale"' in preview and 'name="attribute_order::Easter"' in preview
+    cells = [json.loads(html.unescape(x)) for x in re.findall(r"data-cells='(.*?)'", preview, re.DOTALL)]
+    assert [x["items"][1]["job_no"][:7] for x in cells] == ["J476699", "J476700"]  # each tab's own first pack
+    assert "Cell layout · tab Spring Sale" in preview and "Cell layout · tab Easter" in preview
+    # Easter without descriptions or barcodes; Spring Sale with them
+    folder, _ = _generate(client, form, extra={"attribute_order::Spring Sale": "desc,job_no,barcode,qty",
+                                               "attribute_order::Easter": "job_no,qty"}, page=True)
+    names = os.listdir(folder)
+    texts = [p.get_text() for p in fitz.open(folder / next(n for n in names if n.startswith("Packing Labels Only")))]
+    labelmap = json.load(open(folder / next(n for n in names if n.endswith(".labelmap.json"))))
+    pages = {pk["open360_code"][:6]: [texts[p - 1] for p in pk["pdf_pages"]] for packs in labelmap["stores"].values() for pk in packs}
+    assert "A1 poster" in pages["01T1P1"][0] and "Egg hunt poster" not in pages["01T2P1"][0]
+    assert "J476700-01" in pages["01T2P1"][0]  # the job number still there
+
+
+def test_tab_layouts_are_read_per_tab():
+    import app as app_module
+    form = {"attribute_order::A": "desc,empty,job_no", "attribute_order::B": "", "attribute_order": "qty"}
+    assert app_module._tab_layouts(form, ["A", "B", "C"]) == {"A": ["desc", "job_no"]}  # B and C: the page's order
+
+
+def test_the_labels_download_page_warns_about_a_job_number_in_more_than_one_pack(client, tmp_path):
+    """Generate Labels (horizontal): the warning the Blueprint Previews gave, again on the download page, as Packing
+    Sheets' download page has it. The labels are still made."""
+    c, app_module, projects = client
+    final = tmp_path / "Spring rollout.xlsx"
+    _shared_job_file(final)
+    _, preview, result = _run_without_signature(client, final, "Shared jobs")
+    assert "You can still generate, but please check them first" in _text(preview)
+    text = _text(result)
+    assert "These job numbers appear in more than one pack group. The files were still generated" in text
+    assert text.count(SHARED) == 1
+
+
+TAB_BOX = re.compile(r'<input type="checkbox" name="selected_tabs" value="([^"]+)"\s*(checked)?>')
+
+
+def _tab_boxes(page):
+    return {m.group(1): bool(m.group(2)) for m in TAB_BOX.finditer(page)}
+
+
+def test_tabs_start_unticked_and_auto_map_with_none_ticked_says_so(client, files):
+    """Every page with tab tick boxes starts with none ticked: the user picks the tabs. A Label Plugin still fills in
+    the header rows. Auto-Map / Map Blueprints with nothing ticked asks for a tab instead of quietly showing nothing,
+    and the tabs that were ticked stay ticked after a preview."""
+    c, app_module, projects = client
+    final, sig, _ = files
+    name = app_module.secure_filename(final.name)
+    tabs = {"Spring Sale": False, "Easter": False}
+    for url, with_sig in (("/packing-labels/horizontal", True), ("/packing-labels/horizontal", False),
+                          ("/packing-labels", False), ("/courier-import", False), ("/matrix", False)):
+        with open(final, "rb") as f, open(sig, "rb") as s:
+            data = {"file": (f, final.name), **({"signature_file": (s, sig.name)} if with_sig else {})}
+            page = c.post(url, data=data, content_type="multipart/form-data", follow_redirects=True).data.decode()
+        assert _tab_boxes(page) == tabs, (url, with_sig)
+        if with_sig:
+            assert page.count('value="8"') == 2  # header rows from the Label Plugin
+    form = {"filename": name, "all_tabs": list(tabs), "header_row_Spring Sale": "8", "header_row_Easter": "8"}
+    for url in ("/packing-labels/horizontal", "/packing-labels", "/courier-import"):
+        for action in ("preview", "generate"):
+            page = c.post(url, data={**form, action: "1"}, follow_redirects=True).data.decode()
+            assert "No tab is ticked: tick the tabs to read above, then click Auto-Map." in page, (url, action)
+            assert _tab_boxes(page) == tabs and 'id="preview-section"' not in page
+    page = c.post("/preview", data={"filename": name, "all_tabs": list(tabs)}, follow_redirects=True).data.decode()
+    assert "No tab is ticked: tick the tabs to map above, then click Map Blueprints." in page
+    page = c.post("/packing-labels/horizontal", data={**form, "selected_tabs": ["Easter"], "preview": "1"},
+                  follow_redirects=True).data.decode()
+    assert _tab_boxes(page) == {"Spring Sale": False, "Easter": True} and "No tab is ticked" not in page
+    assert 'id="preview-section"' in page
+    page = c.post("/preview", data={"filename": name, "all_tabs": list(tabs), "selected_tabs": ["Easter"]},
+                  follow_redirects=True).data.decode()
+    assert _tab_boxes(page) == {"Spring Sale": False, "Easter": True} and "No tab is ticked" not in page

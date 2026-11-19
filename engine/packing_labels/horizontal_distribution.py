@@ -45,6 +45,9 @@ from engine.courier.packing_specs import split_count
 JOB = re.compile(r'^[A-Z]{1,3}\d{4,8}(-\d{1,4})?[A-Z]?$', re.I)
 CODE_HEADER = re.compile(r'^\s*code\s+for\s+(.+?)\s*$', re.I)
 SUB_RANGE = re.compile(r'^(.*?):\s*(\d+\s*-\s*\d+)$')
+# A quantity with a note for the packer, as allocation files write it: '4 (1 of each kind)'. The number before the
+# brackets is the units; the note in them goes on the label under the quantity.
+QTY_NOTE = re.compile(r'^(\d+)\s*\(([^()]+)\)$')
 ROW_LABELS = (  # label text left of the items, above the header -> item field
     ('desc', r'desc|item\s*name|^item$|^name$'),
     ('dimension', DIMENSION_WORDS),  # the same words as vertical headers (packing_label_generator)
@@ -78,6 +81,20 @@ def names_pack(header_name, pack_name):
     'Code for 1' in Signature Links, so 'Pack 1' and '1' both name pack '1' (and 'Pack Pack A' names 'Pack A')."""
     h, p = _norm(header_name), _norm(pack_name)
     return h == p or h == _norm(f"pack {pack_name}")
+
+
+def read_quantity(value):
+    """A grid cell as (units, shown, note), empty as the Label Shuffler and Packing Sheets take it (blank, '-', '0'):
+    4 -> (4, '4', ''), 1.5 -> (1.5, '1.5', ''), -2 -> (-2, '-2', ''), '4 (1 of each kind)' -> (4, '4', '1 of each kind'),
+    blank -> (0, '', ''). Nothing else is left off a label: other text goes on it as written but counts no units, as how
+    many it means can't be told: 'TBC' -> (0, 'TBC', '')."""
+    q = sanitize_cell(value)
+    if isinstance(q, bool):
+        return 0, str(value), ''
+    if isinstance(q, (int, float)):
+        return q, ((str(int(q)) if q == int(q) else str(q)) if q else ''), ''
+    m = QTY_NOTE.match(q)
+    return (int(m.group(1)), m.group(1), m.group(2).strip()) if m else (0, q, '')
 
 
 # ---------------------------------------------------------------- the Signature Links file
@@ -325,43 +342,60 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
     totals_row = next((r for r in range(last_row + 1, min(ws.max_row, last_row + 3) + 1)
                        if TOTAL_ROW.match(val(r, store_col))), None)
 
+    # 5a. The tab's layout as found (the preview's Blueprint, as Packing Sheets shows it; making the Packing Sheet and
+    # Signature Links of a file that came without them): on the tab's result, and on its PackCheckError from here on
+    final_file = any(p['code_cols'] or p['sub_cols'] for p in packs)
+    blueprint = _blueprint(packs, spec_cols, final_file, store_rows, first_row, last_row, last_col, job_row, pack_row,
+                           store_col, item_cols, header_row)
+    # Each pack's job numbers (item columns only, not the code columns), as Packing Sheets' pack_job_numbers gives them:
+    # the preview warns about one that turns up in more than one pack, as Packing Sheets does
+    blueprint['pack_jobs'] = [(p['name'], list(dict.fromkeys(val(job_row, x) for x in p['items']))) for p in packs]
+
     # 5b. Quantities no label would carry: the labels are made per store row and per item column with a job number,
-    # so units anywhere else in the grid would be left off without a word. Each is refused with its cells.
+    # so units (or text) anywhere else in the grid would be left off without a word. Each is refused with its cells.
     def units(r, x):
-        q = sanitize_cell(ws.cell(row=r, column=x).value)
-        return q if isinstance(q, (int, float)) and not isinstance(q, bool) else 0
+        return read_quantity(ws.cell(row=r, column=x).value)[0]
+
+    def filled(r, x):  # a number, or text that would go on a label as written
+        return bool(read_quantity(ws.cell(row=r, column=x).value)[1])
+
+    def amount(cells):
+        """'12 units', '12 units and 2 cells of text' (text that would go on a label counts no units)"""
+        text = sum(1 for r, x in cells if not units(r, x))
+        return f"{sum(units(r, x) for r, x in cells):g} units" + (
+            f" and {text} cell{'s' if text != 1 else ''} of text" if text else '')
 
     def cells_text(cells):
-        shown = ", ".join(f"{L(x)}{r} ({q:g})" for r, x, q in cells[:12])
+        shown = ", ".join(f"{L(x)}{r} ({ws.cell(row=r, column=x).value})" for r, x in cells[:12])
         return shown + (f" and {len(cells) - 12} more" if len(cells) > 12 else '')
     grid_rows = range(first_row, last_row + 1)
     # A column under a pack with quantities but no job number above them (cleared by mistake)
     for p in packs:
         for x in p['no_job']:
-            rows = [r for r in grid_rows if units(r, x)]
+            rows = [r for r in grid_rows if filled(r, x)]
             if rows:
                 errors.append(_issue(_row_ranges(rows), f"{L(x)}{job_row}",
-                                     f"No job number in {L(x)}{job_row}: {sum(units(r, x) for r in rows):g} units in this column",
+                                     f"No job number in {L(x)}{job_row}: {amount([(r, x) for r in rows])} in this column",
                                      f"Pack {p['name']}. Put the item's job number in {L(x)}{job_row}, or clear the column's "
                                      "quantities if it isn't an item."))
     # A job number with no pack header over it (the merged pack header doesn't reach its column)
     for x in range(first_col, last_col + 1):
         if x not in col_pack and JOB.match(val(job_row, x)):
-            rows = [r for r in grid_rows if units(r, x)]
+            rows = [r for r in grid_rows if filled(r, x)]
             if rows:
                 errors.append(_issue(_row_ranges(rows), f"{L(x)}{pack_row}",
                                      f"{val(job_row, x)} in {L(x)}{job_row} is under no pack header: "
-                                     f"{sum(units(r, x) for r in rows):g} units in this column",
+                                     f"{amount([(r, x) for r in rows])} in this column",
                                      f"Widen the pack's merged header in row {pack_row} over column {L(x)}."))
     # A row with quantities but no store name: it can't be addressed, and isn't one of the store rows read above
     named = set(store_rows)
     for r in grid_rows:
         if r in named:
             continue
-        cells = [(r, x, units(r, x)) for x in item_cols if units(r, x)]
+        cells = [(r, x) for x in item_cols if filled(r, x)]
         if cells:
-            errors.append(_issue(str(r), ", ".join(L(x) for _, x, _ in cells), "Quantities but no store name",
-                                 f"{sum(q for *_, q in cells):g} units in {cells_text(cells)}. Put the store's name in "
+            errors.append(_issue(str(r), ", ".join(L(x) for _, x in cells), "Quantities but no store name",
+                                 f"{amount(cells)} in {cells_text(cells)}. Put the store's name in "
                                  f"{L(store_col)}{r}, or clear the row's quantities."))
     # Stores added under the last store the Label Plugin knows (Packing Sheets ran before they were added): look down to
     # the TOTAL row, or to the last store found as without the Label Plugin
@@ -371,11 +405,11 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
             end = ws.max_row
             while end > last_row and not val(end, store_col):
                 end -= 1
-        below = [(r, x, units(r, x)) for r in range(last_row + 1, end + 1) for x in item_cols if units(r, x)]
+        below = [(r, x) for r in range(last_row + 1, end + 1) for x in item_cols if filled(r, x)]
         if below:
-            errors.append(_issue(_row_ranges(sorted({r for r, _, _ in below})), L(store_col),
+            errors.append(_issue(_row_ranges(sorted({r for r, _ in below})), L(store_col),
                                  f"Stores below the Label Plugin's last store row ({last_row})",
-                                 f"{sum(q for *_, q in below):g} units in {cells_text(below)}. The stores were changed "
+                                 f"{amount(below)} in {cells_text(below)}. The stores were changed "
                                  "after Packing Sheets ran: run Packing Sheets again for a new Signature Links file."))
 
     # 6. Item details from labelled rows above (Description, Size, Artwork …)
@@ -481,7 +515,7 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
     n_stores = len(store_rows)
     width = max(2, len(str(n_stores)))
     names = Counter(store_key.values())
-    groups, bad_qty, x_but_qty, no_spec, spec_no_qty, part_qty, clashes = {}, [], [], [], [], [], []
+    groups, x_but_qty, no_spec, spec_no_qty, clashes = {}, [], [], [], []
     serials = set()
     grid_units = label_units = 0
     lost = []  # (row, column, units): quantities in the grid that no label carries, for the check's coordinates
@@ -495,21 +529,15 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
         for p in packs:
             items = []
             for x in p['items']:
-                q = sanitize_cell(ws.cell(row=r, column=x).value)
-                if isinstance(q, (str, bool)):
-                    bad_qty.append((r, x))
-                    continue
-                if q < 0 or q != int(q):  # a unit is a piece packed: -2 or 1.5 is a typo, not a quantity to guess at
-                    part_qty.append((r, x, q))
-                    continue
-                if q:
+                q, shown, note = read_quantity(ws.cell(row=r, column=x).value)
+                if shown:  # anything but blank, '-' or 0 ('TBC', -2, 1.5 too) goes in the item's quantity box as written
                     grid_units += q
-                    items.append({**{k: v for k, v in info[x].items()}, 'qty': f"{q:g}" if isinstance(q, float) else str(q),
+                    items.append({**{k: v for k, v in info[x].items()}, 'qty': shown, 'units': q, 'qty_note': note,
                                   'install': "INSTALLER" if install else "", 'source_key': (ws.title, x)})
-            spec = _spec_for(p, r, val, spec_cols, attr_rows, any(p['code_cols'] or p['sub_cols'] for p in packs))
+            spec = _spec_for(p, r, val, spec_cols, attr_rows, final_file)
             if items and spec.lower() in NO_PACK:
                 (x_but_qty if spec else no_spec).append((r, p))
-                lost += [(r, i['source_key'][1], float(i['qty'])) for i in items]
+                lost += [(r, i['source_key'][1], i['units']) for i in items]
                 continue
             if not items:
                 if spec and spec.lower() not in NO_PACK and p.get('spec_from') == 'column':
@@ -521,35 +549,27 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
                 # Never overwrite a label already made: its units would go without a word. The pack checks above
                 # should have caught the cause; this keeps it from ever happening quietly.
                 clashes.append((r, p, serial))
-                lost += [(r, i['source_key'][1], float(i['qty'])) for i in items]
+                lost += [(r, i['source_key'][1], i['units']) for i in items]
                 continue
             serials.add(serial)
-            label_units += sum(float(i['qty']) for i in items)
+            label_units += sum(i['units'] for i in items)
             code = p['codes'].get(r, '')
             subs = [(rng, codes.get(r, '')) for rng, codes in p['subs'].items()]
             # Item boxes for the codes, first on the label (where the code columns sit in the file): the code
             # column's header where a job number goes, the store's code where the quantity goes
             code_cells = [_code_cell(p['code_header'], code)] + [_code_cell(h, c) for (rng, h), c in
                                                                  zip(p['sub_headers'], (c for _, c in subs)) if c]
-            # With Signature Links the code is in the label's own code box: the packing spec box just names the pack
-            tag = (f"PACK {p['order']}" if sig_codes else
-                   f"PACK {p['order']} \u00b7 CODE {code or '?'}" + "".join(f" \u00b7 {rng}: {c}" for rng, c in subs if c))
             groups[key] = {
                 'pack_spec_name': spec, 'store_name': store, 'receiver_name': receiver,
                 'contact': attn_text(val(r, cols['contact'])) if 'contact' in cols else '', 'install': install,
                 'address_1': parts.get('address_1', ''), 'address_2': line2,
                 **{k: parts.get(k, '') for k in ('suburb', 'state', 'postcode', 'country')},
                 'pack_no': p['order'], 'pack_name': p['name'], 'pack_columns': len(p['items']), 'pack_code': code, 'sub_codes': subs,
-                'pack_tag': tag, 'code_cells': code_cells, 'code_source': p['code_source'], 'serial': serial, 'store_no': number,
+                'code_cells': code_cells, 'code_source': p['code_source'], 'serial': serial, 'store_no': number,
                 'tab_no': tab_no, 'tab_name': ws.title, 'excel_rows': [r], 'items': items,
             }
 
     # 9. Checks, each with its Excel row and column
-    for r, x in bad_qty:
-        errors.append(_issue(str(r), L(x), "Quantity isn't a number"))
-    for r, x, q in part_qty:
-        errors.append(_issue(str(r), L(x), "Quantity must be a whole number of 0 or more",
-                             f"{L(x)}{r} says {q:g}. Fix the quantity in the distribution file."))
     for r, p, serial in ([] if pack_errors else clashes):
         errors.append(_issue(str(r), f"Pack {p['name']}", "Two labels with the same reference",
                              f"{serial}: another pack on this row is pack {p['order']} too. Check the pack headers in row {pack_row}."))
@@ -582,15 +602,17 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
                              f"{grid_units - label_units:g} units in the grid are on no label",
                              (f"In cell{'s' if len(lost) != 1 else ''} {cells}{more}. " if lost else '') +
                              "Fix the problems above: every unit must land on a packing label."))
-    totals = [sanitize_cell(raw[totals_row - 1][x - 1]) for x in item_cols] if totals_row else []
-    totals = [t for t in totals if isinstance(t, (int, float)) and t]
+    totals = [read_quantity(raw[totals_row - 1][x - 1]) for x in item_cols] if totals_row else []
+    totals = [t[0] for t in totals if t[0]]
     if totals:  # a TOTAL row with its numbers in: they must add up to the stores' quantities
         sheet_total = sum(totals)
         if abs(sheet_total - grid_units) > 1e-9:
             warnings.append(_issue(str(totals_row), 'TOTAL', f"TOTAL row says {sheet_total:g}, the stores add up to {grid_units:g}", major=True))
     with_stores(errors + warnings, lambda r: val(r, store_col))  # 'Row 11 Macpac Adelaide', not only 'Row 11'
     if errors:
-        raise PackCheckError(errors, warnings)
+        error = PackCheckError(errors, warnings)
+        error.blueprint = blueprint
+        raise error
 
     # 10. Packing-sheet order: pack, code (A … Z, AA …), sub-group codes, the store's row
     order = sorted(groups, key=lambda k: (groups[k]['pack_no'], code_key(groups[k]['pack_code']),
@@ -602,7 +624,7 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
                               "the file's code columns" if p['code_source'].startswith("the file's") else
                               'worked out from the quantities' for p in packs}),
              'rows': {'job': job_row, 'pack': pack_row, 'stores': f"{first_row}-{last_row}"},
-             'plugin': bool(plugin), 'stores': n_stores,
+             'plugin': bool(plugin), 'stores': n_stores, 'blueprint': blueprint,
              # Each pack's Packing Specs and how many labels each, for the tab's card: [{'pack', 'specs': [[spec, n]]}]
              'specs_by_pack': [{'pack': f"Pack {p['order']}" + ('' if str(p['name']).strip() in ('', str(p['order'])) else f" ({p['name']})"),
                                 'specs': [[s, n] for s, n in Counter(groups[k]['pack_spec_name'] for k in order
@@ -622,15 +644,45 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
     return {k: groups[k] for k in order}, last_row, found, warnings
 
 
+def _spec_col(p, spec_cols, final_file):
+    """A pack's Packing Spec column: the one headed with the pack's number (Courier Import's), else the Label Plugin's
+    stock column for the pack; None when its specs are in a row above the items (or nowhere)."""
+    n = int(p['name']) if p['name'].isdigit() else p['order']
+    if n in spec_cols:
+        return spec_cols[n]
+    plug = p.get('plugin') or {}
+    return _letter_to_col(plug.get('stock_col_final') if final_file else plug.get('stock_col')) or _letter_to_col(plug.get('stock_col'))
+
+
+def _blueprint(packs, spec_cols, final_file, store_rows, first_row, last_row, last_col, job_row, pack_row, store_col,
+               item_cols, header_row):
+    """The tab's layout in Packing Sheets' words ('Packaging stocks are in G to K.', '1 spans from M to R'), plus the
+    cells Packing Sheets is given for it (job_cell: the first item's job number; start_cell: the first Packing Spec
+    column on the pack row, '' when the Packing Spec headers aren't on that row, as Packing Sheets needs them;
+    store_col). final_file: the file has packing-sheet code columns already."""
+    L = get_column_letter
+    stock = sorted({c for c in (_spec_col(p, spec_cols, final_file) for p in packs) if c})
+    if not stock:
+        stocks_map = "No Packing Spec columns found (one per pack, headed with its number)."
+    elif stock == list(range(stock[0], stock[-1] + 1)):
+        stocks_map = f"Packaging stocks are in {L(stock[0])} to {L(stock[-1])}." if len(stock) > 1 else f"Packaging stocks are in {L(stock[0])}."
+    else:
+        stocks_map = f"Packaging stocks are in {', '.join(L(c) for c in stock)}."
+    return {
+        'last_col': L(last_col), 'last_row': last_row, 'first_row': first_row, 'total_stores': len(store_rows),
+        'job_row': job_row, 'pack_row': pack_row, 'store_col': L(store_col), 'stocks_map': stocks_map,
+        'stock_cols': [L(c) for c in stock], 'final_file': final_file,
+        'packages': [f"{p['name']} spans from {L(p['cols'][0])} to {L(p['cols'][-1])}" if len(p['cols']) > 1 else
+                     f"{p['name']} is in column {L(p['cols'][0])}" for p in packs],
+        'job_cell': f"{L(min(item_cols))}{job_row}" if item_cols else '',
+        'start_cell': f"{L(stock[0])}{pack_row}" if stock and spec_cols and header_row == pack_row else '',
+    }
+
+
 def _spec_for(p, r, val, spec_cols, attr_rows, final_file):
     """A store's Packing Spec for a pack: its column headed with the pack's number (Courier Import's), else the
     Label Plugin's stock column for the pack, else a Packing Spec row above the pack's items."""
-    n = int(p['name']) if p['name'].isdigit() else p['order']
-    if n in spec_cols:
-        p['spec_from'] = 'column'
-        return val(r, spec_cols[n])
-    plug = p.get('plugin') or {}
-    col = _letter_to_col(plug.get('stock_col_final') if final_file else plug.get('stock_col')) or _letter_to_col(plug.get('stock_col'))
+    col = _spec_col(p, spec_cols, final_file)
     if col:
         p['spec_from'] = 'column'
         return val(r, col)
@@ -681,6 +733,6 @@ def pack_summary(pack_groups, keys):
         row['boxes'] += split_count(g['pack_spec_name'])[0]
         row['serials'].append(g['serial'])
         for i in g['items']:
-            row['qty'][i['source_key']] = float(i['qty'])
+            row['qty'][i['source_key']] = i['units']
     codes = sorted(by_code, key=code_key)
     return cols, [(c, by_code[c]) for c in codes]

@@ -747,15 +747,19 @@ document.addEventListener('DOMContentLoaded', function() {
 // =========================================
 // 10. LABEL MAKER DRAG AND DROP CONFIGURATOR + LIVE CELL PREVIEW
 // =========================================
-// The cell's blocks are dragged between #mapped-headers-list (not used) and #attribute-list (top to bottom
-// = the order on the label). The order goes to the server in #attribute_order. While a block is dragged,
-// the other blocks slide out of its way, and the live preview (#pl-cell-preview) redraws the first package
-// group's item boxes with the order as it stands - the same sizes and rules as the PDF
-// (packing_label_generator._layout_cell / _draw_cell), drawn on canvases so it keeps up with the mouse.
+// One configurator per tab (.pl-configurator, data-tab): each tab has its own blocks, as its rows of the file differ.
+// A tab's blocks are dragged between its .pl-headers-pool (not used) and its .pl-attr-list (top to bottom = the order
+// on the label); the order goes to the server in its .pl-attr-order ('attribute_order::<tab>'). A block stays in its
+// own tab's configurator. While a block is dragged, the other blocks slide out of its way, and the tab's live preview
+// (.pl-cell-preview) redraws its first package group's item boxes with the order as it stands - the same sizes and
+// rules as the PDF (packing_label_generator._layout_cell / _draw_cell), drawn on canvases so it keeps up with the mouse.
 document.addEventListener("DOMContentLoaded", function() {
-    const layoutList = document.getElementById('attribute-list');
-    const headersList = document.getElementById('mapped-headers-list');
-    const hiddenInput = document.getElementById('attribute_order');
+    document.querySelectorAll('.pl-configurator').forEach(configurator);
+});
+function configurator(root) {
+    const layoutList = root.querySelector('.pl-attr-list');
+    const headersList = root.querySelector('.pl-headers-pool');
+    const hiddenInput = root.querySelector('.pl-attr-order');
 
     if (!layoutList || !hiddenInput) return;
     const lists = [layoutList, headersList].filter(Boolean);
@@ -765,7 +769,7 @@ document.addEventListener("DOMContentLoaded", function() {
     const updateHiddenInput = () => { hiddenInput.value = currentOrder().join(','); };
     updateHiddenInput();
 
-    const preview = cellPreview(() => currentOrder().filter(id => id && id !== 'empty'));
+    const preview = cellPreview(root.querySelector('.pl-cell-preview'), () => currentOrder().filter(id => id && id !== 'empty'));
 
     // Any change to the cell's blocks (a drag in progress included): keep the order and the preview up to date
     new MutationObserver(() => { updateHiddenInput(); preview.schedule(); }).observe(layoutList, { childList: true });
@@ -830,14 +834,13 @@ document.addEventListener("DOMContentLoaded", function() {
                        { duration: 160, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' });
         });
     }
-});
+}
 
-// The live cell preview: draws each item box of the first package group (#pl-cell-preview's data-cells, from
+// The live cell preview: draws each item box of a tab's first package group (its .pl-cell-preview's data-cells, from
 // packing_label_generator.cell_preview) on its own canvas, in PDF points, following _layout_cell and
 // _draw_cell line for line. getOrder() gives the blocks top to bottom. Returns { schedule }: redraws once
 // on the next animation frame however often it's asked.
-function cellPreview(getOrder) {
-    const box = document.getElementById('pl-cell-preview');
+function cellPreview(box, getOrder) {
     let data = null;
     try { data = box ? JSON.parse(box.dataset.cells || 'null') : null; } catch (e) { data = null; }
     if (!box || !data || !data.items || !data.items.length) return { schedule: () => {} };
@@ -989,13 +992,20 @@ function cellPreview(getOrder) {
             setFont(ctx, true, size);
             const widest = Math.max(...lines.map(l => ctx.measureText(l).width));
             const boxW = Math.min(innerW, Math.max(70 * textScale, widest + 16 * textScale));
-            const h = lines.length * size * LINE + 6 * textScale;
+            let h = lines.length * size * LINE + 6 * textScale;
             if (draw) {
                 const bx0 = (CW - boxW) / 2, half = border / 2;
                 ctx.lineWidth = border;
                 ctx.strokeStyle = '#000';
                 ctx.strokeRect(bx0 + half, y + half, boxW - border, h - border);
                 drawLines(ctx, lines, bx0, bx0 + boxW, y + 3 * textScale, true, size, '#000');
+            }
+            // The note written with the quantity ('4 (1 of each kind)'), under the box as the PDF has it
+            if (item.qty_note) {
+                const noteSize = 9 * textScale;
+                const noteLines = wrap(ctx, `(${item.qty_note})`, true, noteSize, innerW);
+                if (draw) drawLines(ctx, noteLines, x0, x1, y + h + 2 * textScale, true, noteSize, '#000');
+                h += 2 * textScale + noteLines.length * noteSize * LINE;
             }
             y += h + gap;
         } else if (TEXT_STYLES[attr] || /^row_\d+$/.test(attr)) {  // a row of the file reads like a description
@@ -1059,19 +1069,13 @@ function cellPreview(getOrder) {
         ctx.stroke();
     }
 
-    // Labels not grouped by allocation (horizontal files: Label order -> Don't group) carry no code boxes
-    const grouping = () => (document.querySelector('input[name="label_grouping"]:checked') || {}).value;
-    document.querySelectorAll('input[name="label_grouping"]').forEach((r) => r.addEventListener('change', schedule));
-
+    // Code boxes stay on the labels grouped or not (Label order -> Don't group): no column of a pack is left off
     function render() {
         const order = getOrder();
         const dpr = window.devicePixelRatio || 1;
-        const noCodes = grouping() === 'store';
-        const shown = data.items.map((item, i) => [item, images[i]]).filter(([item]) => !(noCodes && item.is_code));
+        const shown = data.items.map((item, i) => [item, images[i]]);
         const plan = planCells(canvases[0].getContext('2d'), shown, order);
         canvases.forEach((canvas, i) => {
-            canvas.hidden = noCodes && !!data.items[i].is_code;
-            if (canvas.hidden) return;
             const cssW = canvas.clientWidth || 160;
             const pxW = Math.round(cssW * dpr), pxH = Math.round(cssW * CH / CW * dpr);
             if (canvas.width !== pxW || canvas.height !== pxH) { canvas.width = pxW; canvas.height = pxH; }
@@ -1120,6 +1124,7 @@ document.addEventListener('DOMContentLoaded', function () {
         renderAddressParts(row.querySelector('.pl-show-address'), d);
         row.dataset.missing = row.classList.contains('pl-collected') ? '' : missingParts(d).join(',');  // collected: no address needed
         row.dataset.state = (d.state || '').toUpperCase();
+        row.dataset.postcode = String(d.postcode || '').trim();
         row.dataset.country = country;
         document.dispatchEvent(new CustomEvent('pl-countries-changed'));  // the export details' count follows
     }
@@ -1141,6 +1146,7 @@ document.addEventListener('DOMContentLoaded', function () {
         return d;
     }
 
+    const currentOf = new Map();  // row -> its address as it stands (Excel + edits), for merging
     rows.forEach((row) => {
         const id = row.dataset.id;
         const original = JSON.parse(row.dataset.original);
@@ -1149,6 +1155,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ADDRESS.concat('authority_to_leave').forEach((k) => { if (edits[id] && k in edits[id]) d[k] = edits[id][k]; });
             return d;
         };
+        currentOf.set(row, current);
         // ✏️ opens the row in place: the receiver and the address fold away and their fields unfold where they were
         // shown (styles.css .pl-fold / .pl-unfold). What's folded is inert: no tabbing into hidden fields.
         const folds = [...row.querySelectorAll('.pl-fold')], unfolds = [...row.querySelectorAll('.pl-unfold')];
@@ -1169,7 +1176,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         // What an edit carries over from before: the service picked, Keep separate (same-name groups) and the
         // Keep as is choices (they name the exact address they're for, so a changed address simply doesn't match)
-        const carried = (key) => Object.fromEntries(['service_code', 'separate', 'ref_keep', 'book_keep', 'collect', 'collect_by']
+        const carried = (key) => Object.fromEntries(['service_code', 'separate', 'ref_keep', 'book_keep', 'no_fill', 'collect', 'collect_by']
             .filter((k) => edits[key] && k in edits[key] && (edits[key][k] || k === 'collect')).map((k) => [k, edits[key][k]]));
 
         row.querySelector('.pl-edit-save').addEventListener('click', () => {
@@ -1180,11 +1187,15 @@ document.addEventListener('DOMContentLoaded', function () {
             // Saving counts as checked, so a row that isn't in the address book stops being flagged
             // (kept through Update Previews; the address is saved to the book on Generate)
             const checked = row.classList.contains('pl-needs-check') || (edits[id] && edits[id].checked) ? { checked: true } : {};
+            const wasFilled = !!(edits[id] && edits[id].source === 'official');
             edits[id] = changed ? { ...keep, ...checked, ...d } : { ...keep, ...checked };
+            if (wasFilled && !changed) edits[id].no_fill = true;  // back to the Excel address: not filled in again
             tidy(id);
             show(row, changed ? d : original);
             row.querySelector('.pl-tag-edited').hidden = !changed;
             row.querySelector('.pl-tag-book').hidden = true;
+            row.querySelector('.pl-tag-filled').hidden = true;
+            refreshGroup(row);
             markChecked(row);
             if (d.postcode) markAddressed(row);
             if (d.postcode) collect.addressGiven();
@@ -1206,6 +1217,8 @@ document.addEventListener('DOMContentLoaded', function () {
             show(row, d);
             row.querySelector('.pl-tag-edited').hidden = fromBook;
             row.querySelector('.pl-tag-book').hidden = !fromBook;
+            row.querySelector('.pl-tag-filled').hidden = true;
+            refreshGroup(row);
             if (fromBook) row.querySelector('.pl-book-opts').replaceChildren();
             if (editing()) fill(row, d);  // the open editor shows what was just applied
             markChecked(row);
@@ -1346,6 +1359,15 @@ document.addEventListener('DOMContentLoaded', function () {
         return parts.join(' ').toLowerCase();
     }
 
+    // A courier's area ('Flash-NSW'): Australian consignments whose postcode is in its ranges (courier_services.py
+    // REGION_FILTERS)
+    function inArea(ranges) {
+        return (row) => {
+            const pc = row.dataset.postcode || '';
+            return (row.dataset.country || 'AU') === 'AU' && /^\d{4}$/.test(pc) &&
+                ranges.some(([from, to]) => Number(pc) >= from && Number(pc) <= to);
+        };
+    }
     // State, Country and Packages: filters like Excel's (section 30), each reading its value from the rows as they
     // are now. Packages: one box (the StarTrack FPP ones), two or more, or collected from the warehouse.
     function filterValue(key, row) {
@@ -1356,10 +1378,22 @@ document.addEventListener('DOMContentLoaded', function () {
         return row.dataset[key] || '';
     }
     const PACKAGES = { fpp: '1 package · StarTrack FPP', multi: '2 or more packages', collect: 'Collect from warehouse' };
+    // The State filter's courier areas, above the states: each courier's own (Flash-NSW), and StarTrack FPP, the
+    // consignments of one package (not collected)
+    function areasOf(box) {
+        if (box.dataset.filter !== 'state') return [];
+        let regions = [];
+        try { regions = JSON.parse(box.dataset.regions || '[]'); } catch (e) { regions = []; }
+        return regions.map((r) => ({ value: `region:${r.id}`, label: r.name, title: r.title, match: inArea(r.postcodes || []) }))
+            .concat([{ value: 'area:fpp', label: 'StarTrack FPP · 1 package', title: 'Consignments of a single package (not collected): the ones StarTrack FPP takes',
+                       match: (row) => !row.classList.contains('pl-collected') && Number(row.dataset.packages) === 1 }]);
+    }
     const filters = [...document.querySelectorAll('.pl-xf')].map((box) => plExcelFilter(box, {
         values: () => rows.map((r) => filterValue(box.dataset.filter, r)),
         label: box.dataset.filter === 'packages' ? (v) => PACKAGES[v] || v : null,
         order: box.dataset.filter === 'packages' ? Object.keys(PACKAGES) : null,
+        areas: areasOf(box),
+        rows: () => rows,
         onChange: () => applyFilters(),
     }));
 
@@ -1367,7 +1401,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const text = textFilter.value.trim().toLowerCase();
         let shown = 0;
         rows.forEach((row) => {
-            const visible = filters.every((f) => f.accepts(filterValue(f.key, row))) &&
+            const visible = filters.every((f) => f.accepts(filterValue(f.key, row), row)) &&
                             (!text || searchText(row).includes(text));
             row.hidden = !visible;
             if (visible) shown += 1;
@@ -1379,7 +1413,101 @@ document.addEventListener('DOMContentLoaded', function () {
         countLabel.textContent = shown === rows.length ? `${rows.length} consignments` : `Showing ${shown} of ${rows.length}`;
         applyBtn.textContent = shown === rows.length ? 'Apply to all' : `Apply to ${shown} shown`;
     }
+    // One receiver's consignments at different addresses, under a heading. Merge into one happens on the page at
+    // once: the address picked goes on every one of them (as an edit, like ✏️), their items move into the kept row and
+    // the other rows go. Nothing is sent until Generate (or Update Previews), where build_consignments makes them one
+    // consignment because they now share an address. Keep separate: each stays at its own address, the heading goes.
+    const oneLine = (d) => ['line1', 'line2', 'suburb', 'state', 'postcode'].map((k) => d[k]).filter(Boolean).join(', ');
+    const groupRows = (head) => rows.filter((r) => r.dataset.group === head.dataset.group);
+    // The Keep list follows the rows: an address typed or fixed in a member row since the page opened is offered
+    function refreshGroup(row) {
+        const head = row.dataset.group && document.querySelector(`.pl-group-row[data-group="${row.dataset.group}"]`);
+        if (!head) return;
+        const group = JSON.parse(head.querySelector('.pl-group-merge').dataset.group);
+        const select = head.querySelector('.pl-group-keep');
+        const was = select.value;
+        select.replaceChildren();
+        const offered = group.map((m, i) => {
+            const r = rows.find((x) => x.dataset.id === m.id);
+            return r && { m, i, d: currentOf.get(r)() };
+        }).filter((x) => x && oneLine(x.d));
+        offered.sort((a, b) => !a.d.postcode - !b.d.postcode);  // complete addresses first, as the page starts
+        offered.forEach(({ m, i, d }) => {
+            const o = document.createElement('option');
+            o.value = String(i);
+            o.textContent = `#${m.number} ${oneLine(d)}${d.postcode ? '' : ' (no postcode)'}`;
+            select.append(o);
+        });
+        if ([...select.options].some((o) => o.value === was)) select.value = was;
+        const any = select.options.length > 0;
+        select.closest('.pl-group-keep-label').hidden = !any;
+        head.querySelector('.pl-group-none').hidden = any;
+        head.querySelector('.pl-group-merge').disabled = !any;
+    }
+    function removeRow(row) {
+        row.remove();
+        rows.splice(rows.indexOf(row), 1);
+        document.dispatchEvent(new CustomEvent('pl-row-removed', { detail: { row } }));  // the To check list drops it
+    }
+    function endGroup(head) {
+        groupRows(head).forEach((r) => { r.classList.remove('pl-in-group'); delete r.dataset.group; });
+        head.remove();
+    }
+    document.querySelectorAll('.pl-group-row').forEach((head) => {
+        const select = head.querySelector('.pl-group-keep');
+        select.addEventListener('focus', () => refreshGroup(head));
+        head.querySelector('.pl-group-merge').addEventListener('click', (e) => {
+            const group = JSON.parse(e.currentTarget.dataset.group);
+            if (!select.options.length) return;
+            const keep = group[Number(select.value)];
+            const pairs = group.map((m) => [m, rows.find((r) => r.dataset.id === m.id)]).filter(([, r]) => r);
+            const members = pairs.map(([, r]) => r);
+            const numberOf = (r) => pairs.find(([, x]) => x === r)[0].number;
+            const keepRow = members.find((r) => r.dataset.id === keep.id);
+            if (!keepRow) return;
+            // They become one consignment, so one service: the kept row's. Say so when theirs differ.
+            const serviceOf = (r) => r.querySelector('.pl-service-input').value || mainService.value;
+            const services = [...new Set(members.map(serviceOf).filter(Boolean))];
+            if (services.length > 1 && !confirm(`These consignments use different services: ${members.map((r) => `#${numberOf(r)} ${serviceOf(r) || '-'}`).join(', ')}.\n\n`
+                + `Merged, they all go with the service of the address you keep (#${keep.number}: ${serviceOf(keepRow) || '-'}). Merge?`)) return;
+            const kept = currentOf.get(keepRow)();
+            const fields = Object.fromEntries(['line1', 'line2', 'suburb', 'state', 'postcode', 'country'].map((k) => [k, kept[k] || '']));
+            const service = keepRow.querySelector('.pl-service-input').value;
+            group.forEach((m) => m.sources.forEach((sid) => {
+                const edit = { ...(edits[sid] || {}), checked: true, ...fields };
+                delete edit.source; delete edit.filled;  // the address is now the one picked here
+                if (service) edit.service_code = service; else delete edit.service_code;  // '' = same as main
+                edits[sid] = edit;
+            }));
+            save();
+            // The kept row takes every item; the others go
+            const items = keepRow.querySelector('.pl-items');
+            const others = members.filter((r) => r !== keepRow);
+            others.forEach((r) => { r.querySelectorAll('.pl-carton').forEach((x) => items.append(x)); removeRow(r); });
+            keepRow.querySelector('.pl-items-count').textContent = items.querySelectorAll('.pl-carton').length;
+            const note = document.createElement('div');
+            note.className = 'issue-detail pl-merged-note';
+            note.textContent = `Merged with ${others.map((r) => `#${numberOf(r)}`).join(', ')}: one consignment when you generate.`;
+            keepRow.querySelector('.pl-show-address').after(note);
+            endGroup(head);
+            show(keepRow, kept);
+            markChecked(keepRow);
+            if (kept.postcode) markAddressed(keepRow);
+            applyFilters();
+        });
+        head.querySelector('.pl-group-separate').addEventListener('click', (e) => {
+            const group = JSON.parse(e.currentTarget.dataset.group);
+            group.forEach((m) => m.sources.forEach((sid) => { editOf(sid).separate = true; }));
+            save();
+            endGroup(head);
+            // The file's warning about this store's addresses goes from the To check list too
+            document.dispatchEvent(new CustomEvent('pl-kept-separate', { detail: { receiver: group[0].receiver } }));
+            applyFilters();
+        });
+    });
+
     textFilter.addEventListener('input', applyFilters);
+    document.addEventListener('pl-filters-clear', () => { filters.forEach((f) => f.clear()); applyFilters(); });
     textFilter.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
     applyFilters();
     save();
@@ -2012,6 +2140,11 @@ document.addEventListener('DOMContentLoaded', function () {
     let saved = true;
     let finished = false;      // saved and stitched: the page shows the result until it's opened again
     let renderTimer = null;
+    // Packs booked again (a stitch built on an earlier one): new courier page key -> 'new' | 'keep'
+    const rebooked = session.rebooked || [];
+    const rebook = {};
+    rebooked.forEach((r) => { if (r.choice === 'new' || r.choice === 'keep') rebook[r.new.key] = r.choice; });
+    const undecided = () => rebooked.filter((r) => !rebook[r.new.key]);
 
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : (/(s|x|ch|sh)$/.test(word) ? 'es' : 's')}`;
@@ -2100,6 +2233,49 @@ document.addEventListener('DOMContentLoaded', function () {
         else unpair(key);
         say('Match undone.');
     }
+
+    // ---------- packs booked again: the new courier label or the earlier one ----------
+    const rebookImage = (i, which, size) => root.dataset.imageUrl.replace(/0\.png$/, `${i}.png`)
+        + `?list=rebooked&which=${which}${size ? `&size=${size}` : ''}`;
+    function rebookCard(i, which, side, title) {
+        const card = el('article', 'sm-card');
+        const img = el('img', 'sm-thumb'); img.src = rebookImage(i, which); img.loading = 'lazy';
+        img.alt = `${title} courier label (${side.file}, page ${side.page})`; img.title = 'Click to zoom';
+        img.addEventListener('click', () => { zoom.querySelector('img').src = rebookImage(i, which, 'zoom'); zoom.showModal(); });
+        const body = el('div', 'sm-card-body');
+        body.append(el('div', 'sm-card-title', `${title} courier label`), el('div', 'ab-detail', `${side.file} · page ${side.page}`));
+        card.append(img, body);
+        return card;
+    }
+    function renderRebooked() {
+        const box = document.getElementById('sm-rebooked');
+        box.hidden = !rebooked.length;
+        if (!rebooked.length) return;
+        const list = document.getElementById('sm-rebooked-list');
+        list.replaceChildren();
+        rebooked.forEach((r, i) => {
+            const row = el('div', 'sm-pair sm-rebook-row');
+            const mid = el('div', 'sm-rebook-choice');
+            mid.append(el('div', 'sm-card-title', r.slot));
+            [['new', 'Use the new label'], ['keep', 'Keep the earlier one']].forEach(([value, text]) => {
+                const on = rebook[r.new.key] === value;
+                const b = el('button', on ? 'ab-btn' : 'ab-btn ab-btn-plain', `${on ? '✓ ' : ''}${text}`);
+                b.type = 'button';
+                b.setAttribute('aria-pressed', String(on));
+                b.disabled = finished || root.dataset.running === '1';
+                b.addEventListener('click', () => { rebook[r.new.key] = value; saved = false; render(); });
+                mid.append(b);
+            });
+            row.classList.toggle('sm-pair-suggested', !rebook[r.new.key]);
+            row.append(rebookCard(i, 'earlier', r.earlier, 'Earlier'), mid, rebookCard(i, 'new', r.new, 'New'));
+            list.append(row);
+        });
+        const left = undecided().length;
+        document.getElementById('sm-rebooked-count').textContent = `(${rebooked.length}${left ? `, ${left} to choose` : ''})`;
+    }
+    const chooseAll = (value) => { rebooked.forEach((r) => { rebook[r.new.key] = value; }); saved = false; render(); };
+    document.getElementById('sm-rebook-new').addEventListener('click', () => chooseAll('new'));
+    document.getElementById('sm-rebook-keep').addEventListener('click', () => chooseAll('keep'));
 
     // ---------- cards ----------
     function courierCard(u) {
@@ -2329,7 +2505,8 @@ document.addEventListener('DOMContentLoaded', function () {
             b.title = sures ? `Match the ${plural(sures, 'pair')} whose courier label address matched the packing label 100%`
                             : 'No pair to check matched 100% — check the amber ones with ✓ or ✕';
         });
-        saveBtn.disabled = finished || !session.unmatched.length || root.dataset.running === '1';
+        renderRebooked();
+        saveBtn.disabled = finished || (!session.unmatched.length && !rebooked.length) || root.dataset.running === '1';
         saveBtn.textContent = saved ? '💾 Saved' : `💾 Save changes (${plural(n, 'pair')})`;
         finaliseBtn.disabled = finished || root.dataset.running === '1';
         finaliseBtn.textContent = finished ? '✅ Finalised' : '✅ Finalise';
@@ -2388,7 +2565,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (root.dataset.running === '1') return;
         saveBtn.disabled = true;
         try {
-            const data = await post(root.dataset.saveUrl, { matches: pairs });
+            const data = await post(root.dataset.saveUrl, { matches: pairs, rebook });
             saved = true;
             say(`💾 Saved ${plural(data.saved, 'match')}. ` + (data.complete
                 ? 'Every courier label now has its packing label: press Finalise to stitch the Complete Labels.'
@@ -2399,6 +2576,11 @@ document.addEventListener('DOMContentLoaded', function () {
     // Finalise: stitch once with these pairs, in the background behind the overlay
     finaliseBtn.addEventListener('click', async () => {
         if (root.dataset.running === '1') return;   // one click only
+        if (undecided().length) {  // a pack booked again needs its choice first
+            say(`Choose the new or the earlier courier label for ${plural(undecided().length, 'pack')} booked again first.`, true);
+            document.getElementById('sm-rebooked').scrollIntoView({ behavior: motion ? 'smooth' : 'instant', block: 'start' });
+            return;
+        }
         const left = session.unmatched.length - Object.keys(pairs).length;
         let addUnmatched = true;
         if (left > 0) {
@@ -2412,7 +2594,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const progressId = watch();
         say('Stitching the Complete Labels…');
         try {
-            await post(root.dataset.finaliseUrl, { matches: pairs, add_unmatched: addUnmatched }, progressId);
+            await post(root.dataset.finaliseUrl, { matches: pairs, add_unmatched: addUnmatched, rebook }, progressId);
             saved = true;
             poll();
         } catch (err) { root.dataset.running = ''; idle(); render(); say(err.message, true); }
@@ -2421,6 +2603,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function showResult(data) {
         const link = root.dataset.downloadUrl.replace('__FILE__', encodeURIComponent(data.output));
         status.replaceChildren(el('span', null, `${(data.without || []).length ? '⚠️' : '✅'} ${data.output}: ${plural(data.placed, 'courier label')} placed`
+            + (data.built_on ? ` (built on ${data.built_on}, ${data.new} new)` : '')
             + (data.unmatched ? `, ${data.unmatched} unmatched${data.added_unmatched ? ' (4-up at the end)' : ' (left out)'}. ` : '. ')));
         const a = el('a', 'ab-btn', '⬇ Download'); a.href = link;
         const open = el('a', 'ab-btn ab-btn-plain btn-file open', '📂 Open file');
@@ -2441,7 +2624,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const notInCsv = data.not_in_csv || [];
         if (notInCsv.length) status.append(el('div', 'ps-hint', `Not in the courier CSV (no complete address), so no courier label: ${notInCsv.map((m) => `${m.slot}${m.page ? ` (page ${m.page})` : ''}`).join(' · ')}.`));
         Object.keys(pairs).forEach((k) => { delete pairs[k]; delete suggested[k]; delete fromSuggestion[k]; });
-        session.unmatched = []; session.waiting = []; finished = true;
+        session.unmatched = []; session.waiting = []; rebooked.splice(0); finished = true;
         render();
         status.scrollIntoView({ behavior: motion ? 'smooth' : 'instant', block: 'center' });
     }
@@ -2493,7 +2676,8 @@ document.addEventListener('DOMContentLoaded', function () {
     restoreSuggestions();
     saved = Object.keys(pairs).length === savedBefore;
     render();
-    if (!session.unmatched.length) say('Every courier label is matched. Nothing to do here.');
+    if (undecided().length) say(`${plural(undecided().length, 'pack')} got another courier label in the new PDFs: choose the new or the earlier one under Booked again, then Finalise.`);
+    else if (!session.unmatched.length) say('Every courier label is matched. Nothing to do here.');
     else if (Object.keys(pairs).length) {
         const fresh = Object.keys(pairs).length - savedBefore;
         say([savedBefore ? `${plural(savedBefore, 'match')} saved earlier.` : '',
@@ -2512,10 +2696,26 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!form) return;
     const button = document.getElementById('st-submit');
     const error = document.getElementById('st-form-error');
+    // Build on: the PDFs the picked stitch already has are part of it (greyed, not ticked again)
+    const base = () => form.querySelector('input[name="base"]:checked');
+    const markBase = () => {
+        let inBase = [];
+        try { inBase = JSON.parse((base() || {}).dataset ? base().dataset.files || '[]' : '[]'); } catch (err) { inBase = []; }
+        form.querySelectorAll('input[name="existing"]').forEach((box) => {
+            const has = inBase.includes(box.value);
+            box.disabled = has;
+            if (has) box.checked = false;
+            const note = box.parentElement.querySelector('.st-in-base');
+            if (note) note.hidden = !has;
+        });
+    };
+    form.querySelectorAll('input[name="base"]').forEach((r) => r.addEventListener('change', markBase));
+    markBase();
     form.addEventListener('submit', (e) => {
         const files = form.querySelector('input[name="labels"]');
         const ticked = form.querySelectorAll('input[name="existing"]:checked').length;
-        if (form.dataset.sent === '1' || (!(files && files.files.length) && !ticked)) {
+        const onTop = base() && base().value !== 'none';  // stitching again on an earlier stitch needs no new PDF
+        if (form.dataset.sent === '1' || (!(files && files.files.length) && !ticked && !onTop)) {
             e.preventDefault();
             e.stopImmediatePropagation();  // no overlay for a form that isn't sent
             if (form.dataset.sent !== '1') error.hidden = false;
@@ -2626,47 +2826,7 @@ document.addEventListener('DOMContentLoaded', function () {
         store(all);
     });
 
-    // One receiver's consignments at different addresses sit next to each other under a heading: the address picked
-    // there goes on all of them (as an edit, like ✏️) and the preview is updated at once, so they become one
-    const editsField = document.getElementById('consignment-edits');
-    const preview = form.querySelector('button[name="preview"]');
-    document.querySelectorAll('.pl-group-merge').forEach((button) => {
-        button.addEventListener('click', () => {
-            if (!editsField || !preview) return;
-            const group = JSON.parse(button.dataset.group);
-            const picked = button.closest('.pl-group-head').querySelector('.pl-group-keep');
-            const keep = group[picked ? Number(picked.value) : 0];
-            // They become one consignment, so one service: the kept address's. Say so when theirs differed.
-            const services = [...new Set(group.map((m) => m.service_used).filter(Boolean))];
-            if (services.length > 1 && !confirm(`These consignments use different services: ${group.map((m) => `#${m.number} ${m.service_used}`).join(', ')}.\n\n`
-                + `Merged, they all go with the service of the address you keep (#${keep.number}: ${keep.service_used}). Merge?`)) return;
-            let edits = {};
-            try { edits = JSON.parse(editsField.value || '{}') || {}; } catch (e) { edits = {}; }
-            group.forEach((member) => member.sources.forEach((id) => {
-                edits[id] = { ...(edits[id] || {}), checked: true, ...keep.fields };
-                if (keep.service) edits[id].service_code = keep.service; else delete edits[id].service_code;  // '' = same as main
-            }));
-            editsField.value = JSON.stringify(edits);
-            button.disabled = true;
-            button.textContent = 'Merging…';
-            form.requestSubmit(preview);
-        });
-    });
-    // Or they're different places with the same name: each stays at its own address and the heading goes
-    document.querySelectorAll('.pl-group-separate').forEach((button) => {
-        button.addEventListener('click', () => {
-            if (!editsField || !preview) return;
-            let edits = {};
-            try { edits = JSON.parse(editsField.value || '{}') || {}; } catch (e) { edits = {}; }
-            JSON.parse(button.dataset.group).forEach((member) => member.sources.forEach((id) => {
-                edits[id] = { ...(edits[id] || {}), separate: true };
-            }));
-            editsField.value = JSON.stringify(edits);
-            button.disabled = true;
-            button.textContent = 'Keeping separate…';
-            form.requestSubmit(preview);
-        });
-    });
+    // Merge into one and Keep separate (one receiver at different addresses): section 11, on the page at once
 });
 
 // =========================================
@@ -3319,13 +3479,35 @@ document.addEventListener('DOMContentLoaded', function () {
         };
         window.addEventListener('scroll', syncFloating, { passive: true });
     }
+    // The same count on the floating Open Excel box, in sight wherever the page is scrolled; a click goes to the To
+    // check list (or to the table's bar when there's nothing left in it)
+    let fxState = null;
+    if (fx && bar) {
+        fxState = document.createElement('button');
+        fxState.type = 'button';
+        fxState.className = 'fx-con-state';
+        fxState.title = 'Go to the To check list';
+        fxState.addEventListener('click', () => (panel.hidden ? bar : panel).scrollIntoView({ block: 'start', behavior: 'smooth' }));
+        fx.insertBefore(fxState, fx.querySelector('.fx-hide-btn'));  // before Hide consignments, else at the end
+    }
     function tableState(clear) {
         if (!bar) return;
         const n = rows.length, s = n === 1 ? '' : 's';
-        bar.classList.toggle('pl-con-clear', clear || (progress.total > 0 && !progress.left));
+        const done = clear || (progress.total > 0 && !progress.left);
+        bar.classList.toggle('pl-con-clear', done);
         stateText.textContent = clear ? `✓ All ${n} consignment${s} check out` + (progress.total ? ` (${progress.total} fixed)` : '')
             : progress.left ? `${n} consignment${s}: ${progress.left} of ${progress.total} still to check (see To check above)`
             : `✓ All ${n} consignment${s} check out · the file still has something in To check above`;
+        if (fxState) {
+            const text = clear ? `✓ All ${n} consignment${s} check out`
+                : progress.left ? `${n} consignment${s}: ${progress.left} of ${progress.total} still to check`
+                : `✓ All ${n} consignment${s} check out · the file has something to check`;
+            fxState.classList.toggle('fx-con-clear', done);
+            if (fxState.textContent !== text) {
+                fxState.textContent = text;
+                window.dispatchEvent(new Event('resize'));  // the floating box re-checks what it might cover
+            }
+        }
         if (!decided) { decided = true; showTable(!clear); }
     }
     const list = panel.querySelector('.pl-issues-list');
@@ -3351,10 +3533,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function goTo(row) {
         showTable(true);
-        if (row.hidden) {  // hidden by the state or text filter: show everything again
-            const state = document.getElementById('courier-state-filter'), text = document.getElementById('courier-text-filter');
-            if (state) { state.value = ''; state.dispatchEvent(new Event('change')); }
-            if (text) { text.value = ''; text.dispatchEvent(new Event('input')); }
+        if (row.hidden) {  // hidden by a filter or the search: show everything again
+            const text = document.getElementById('courier-text-filter');
+            if (text) text.value = '';
+            document.dispatchEvent(new CustomEvent('pl-filters-clear'));
         }
         row.scrollIntoView({ block: 'center', behavior: 'smooth' });
         row.classList.remove('pl-flash');
@@ -3467,6 +3649,11 @@ document.addEventListener('DOMContentLoaded', function () {
             entries: sp.consignments.map((n) => rows.find((r) => numberOf(r) === String(n))).filter(Boolean).map((r) => [r, '']) }));
         (review.courier || []).forEach((w) => tiers[w.major ? 'fix' : 'check'].push({ key: `courier:${w.text}`, title: w.text, edit: true,
             entries: (w.numbers || []).map((n) => rows.find((r) => numberOf(r) === String(n))).filter(Boolean).map((r) => [r, '']) }));
+        // Packs collected rather than sent ('Kyle to collect: 6 labels', 'Pack 1: 2 · Pack 2: 4'): no courier label by
+        // design, so counted here for information and never as 'No address'
+        (review.collect || []).forEach((w) => tiers.info.push({ key: `collect:${w.text}`, title: w.text,
+            detail: `${w.detail ? `${w.detail}. ` : ''}No courier label by design: each label says who collects where the courier label would go.`,
+            entries: (w.numbers || []).map((n) => rows.find((r) => numberOf(r) === String(n))).filter(Boolean).map((r) => [r, '']) }));
         // edit: a click on one of its consignments also opens it for editing (the fix is typing, not a suggestion)
         const rowGroup = (tier, key, title, detail, found, edit) => { if (found.length) tiers[tier].push({ key, title, detail, entries: found, edit }); };
         const withRef = (test) => rows.filter((r) => test(refOf(r))).map((r) => [r, refOf(r).message]);
@@ -3550,6 +3737,18 @@ document.addEventListener('DOMContentLoaded', function () {
         panel.hidden = !list.children.length;
         tableState(!tiers.fix.length && !tiers.check.length);  // 'not in the address book yet' isn't a problem
     }
+    document.addEventListener('pl-row-removed', (e) => {
+        const i = rows.indexOf(e.detail.row);
+        if (i >= 0) rows.splice(i, 1);
+        ever.delete(e.detail.row);
+    });
+    document.addEventListener('pl-kept-separate', (e) => {
+        const norm = (t) => String(t || '').toLowerCase().replace(/[^0-9a-z]+/g, ' ').trim().replace(/\s+/g, ' ');
+        const name = norm(e.detail.receiver);
+        review.file = (review.file || []).filter((g) => !(norm(g.text).startsWith(`${name} store address`) ||
+                                                          norm(g.text).startsWith(`${name} installer addresses`)));
+        soon();
+    });
     let timer = null;
     const soon = () => { clearTimeout(timer); timer = setTimeout(refresh, 60); };
     // Every change to a row (a fix, Keep as is, a Save, an option used) updates the list
@@ -3562,7 +3761,7 @@ document.addEventListener('DOMContentLoaded', function () {
 // =========================================
 // 27. LABEL ORDER (horizontal labels): group by allocation or not
 // =========================================
-// Grouped by allocation (code A, B, C …), the divider choice follows; not grouped, there are no codes and so no
+// Grouped by allocation (code A, B, C …), the divider choice follows; not grouped, there are no code groups and so no
 // dividers to choose, and the hint says what the PDF will hold.
 document.addEventListener('DOMContentLoaded', function () {
     const box = document.getElementById('pl-grouping');
@@ -4178,14 +4377,16 @@ function mapsUrl(d) {
 // A filter button over the consignments (State, Country, Packages) that opens a list of the values the rows have
 // now, each with how many rows have it and a tick box, as Excel's column filter does: (Select all), a search box when
 // the list is long, any number of values ticked at once. Ticking applies straight away. Values are written with
-// textContent only: they come from the file.
-function plExcelFilter(box, { values, label, order, onChange }) {
+// textContent only: they come from the file. areas: ticks above the values, each matching rows its own way (the State
+// filter's courier areas: Flash-NSW, StarTrack FPP); a row shows when it's in a ticked area or has a ticked value.
+function plExcelFilter(box, { values, label, order, onChange, areas = [], rows = () => [] }) {
     const key = box.dataset.filter;
     const button = box.querySelector('.pl-xf-btn');
     const shown = box.querySelector('.pl-xf-value');
     const pop = box.querySelector('.pl-xf-pop');
     const name = (v) => (v === '' ? '(Blanks)' : (label ? label(v) : v));
     let picked = null;  // null: everything; else the Set of values ticked
+    let ticked = new Set();  // the areas ticked
     let query = '';
 
     const counts = () => {
@@ -4196,19 +4397,31 @@ function plExcelFilter(box, { values, label, order, onChange }) {
                        : (a, b) => (a === '') - (b === '') || a.localeCompare(b));
         return all.map((v) => [v, c.get(v)]);
     };
+    const filtering = () => !!picked || ticked.size > 0;
     function caption() {
         const all = counts().map(([v]) => v);
-        const on = picked ? all.filter((v) => picked.has(v)) : all;
-        shown.textContent = !picked ? 'All' : on.length === 0 ? 'None' : on.length <= 2 ? on.map(name).join(', ') : `${on.length} of ${all.length}`;
-        box.classList.toggle('pl-xf-active', !!picked);
+        const areaNames = areas.filter((a) => ticked.has(a.value)).map((a) => a.label);
+        if (areaNames.length) {
+            // An area on its own, or with the values ticked beside it
+            const extra = picked ? all.filter((v) => picked.has(v)).map(name) : [];
+            const words = areaNames.concat(extra);
+            shown.textContent = words.length <= 2 ? words.join(', ') : `${areaNames[0]} + ${words.length - 1} more`;
+        } else {
+            const on = picked ? all.filter((v) => picked.has(v)) : all;
+            shown.textContent = !picked ? 'All' : on.length === 0 ? 'None' : on.length <= 2 ? on.map(name).join(', ') : `${on.length} of ${all.length}`;
+        }
+        box.classList.toggle('pl-xf-active', filtering());
+    }
+    function changed() {
+        const clear = pop.querySelector('.pl-xf-clear');
+        if (clear) clear.disabled = !filtering();
+        caption();
+        onChange();
     }
     function set(next) {
         const all = counts().map(([v]) => v);
         picked = next && all.every((v) => next.has(v)) ? null : next;  // everything ticked is no filter at all
-        const clear = pop.querySelector('.pl-xf-clear');
-        if (clear) clear.disabled = !picked;
-        caption();
-        onChange();
+        changed();
     }
     function tick(count, text, checked, onToggle, extra, value) {
         const row = document.createElement('label');
@@ -4239,6 +4452,27 @@ function plExcelFilter(box, { values, label, order, onChange }) {
             const had = document.activeElement && body.contains(document.activeElement)
                 ? document.activeElement.closest('.pl-xf-option').dataset.value : null;
             body.replaceChildren();
+            if (areas.length && !query.trim()) {
+                // Courier areas first: ticking one shows only the consignments in it (and any value ticked below)
+                const head = document.createElement('div');
+                head.className = 'pl-xf-group';
+                head.textContent = 'Courier areas';
+                body.append(head);
+                areas.forEach((a) => {
+                    const t = tick(rows().filter(a.match).length, a.label, ticked.has(a.value), (on) => {
+                        if (on) ticked.add(a.value); else ticked.delete(a.value);
+                        // An area ticked with every value still ticked: the area alone (the values add nothing)
+                        changed();
+                        draw();
+                    }, 'pl-xf-area', a.value);
+                    if (a.title) t.row.title = a.title;
+                    body.append(t.row);
+                });
+                const sep = document.createElement('div');
+                sep.className = 'pl-xf-group';
+                sep.textContent = box.querySelector('.pl-xf-label').textContent;
+                body.append(sep);
+            }
             const q = query.trim().toLowerCase();
             const matching = list.filter(([v]) => !q || name(v).toLowerCase().includes(q));
             const isOn = (v) => !picked || picked.has(v);
@@ -4288,8 +4522,8 @@ function plExcelFilter(box, { values, label, order, onChange }) {
         clear.type = 'button';
         clear.className = 'pl-btn-small pl-btn-plain pl-xf-clear';
         clear.textContent = 'Clear filter';
-        clear.disabled = !picked;
-        clear.addEventListener('click', () => { query = ''; set(null); close(); });
+        clear.disabled = !filtering();
+        clear.addEventListener('click', () => { query = ''; ticked = new Set(); set(null); close(); });
         const done = document.createElement('button');
         done.type = 'button';
         done.className = 'pl-btn-small';
@@ -4316,7 +4550,15 @@ function plExcelFilter(box, { values, label, order, onChange }) {
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pop.hidden) { e.preventDefault(); close(); } });
     document.addEventListener('mousedown', (e) => { if (!box.contains(e.target)) close(false); });
     caption();
-    return { key, accepts: (v) => !picked || picked.has(v), refresh: caption };
+    return {
+        key,
+        accepts(v, row) {
+            if (ticked.size) return areas.some((a) => ticked.has(a.value) && a.match(row)) || (!!picked && picked.has(v));
+            return !picked || picked.has(v);
+        },
+        refresh: caption,
+        clear() { ticked = new Set(); picked = null; query = ''; caption(); },
+    };
 }
 
 // Who collects, and their colour: the same rules as engine/addresses/collectors.py (clean_name, name_key, assign),

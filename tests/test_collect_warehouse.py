@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from engine.addresses.address_book import AddressBook  # noqa: E402
 from engine.addresses.collectors import (KYLE_COLOUR, GESSIE_COLOUR, CLIENT_COLOUR, PALETTE, assign, clean_name,  # noqa: E402
                                          label_text)
-from engine.courier.courier_export import build_consignments, collection, sendable  # noqa: E402
+from engine.courier.courier_export import build_consignments, collect_summary, collection, sendable  # noqa: E402
 from engine.packing_labels.horizontal_distribution import _row_field  # noqa: E402
 from engine.packing_labels.packing_label_generator import _header_field, generate_packing_labels  # noqa: E402
 from tests.test_horizontal import client, files  # noqa: E402,F401  (fixtures: the page end to end)
@@ -71,7 +71,9 @@ def test_collected_consignments_are_left_out_of_the_courier_csv_and_count_their_
     assert by_store['Chadstone']['packages'] == 2 and by_store['Corio']['packages'] == 1  # '2 x' is two boxes
     kept, kept_cartons = sendable(cons, cartons)
     assert {c['destination']['receiver'] for c in kept} == {'Chadstone', 'Corio'}
-    assert any('Collected from the warehouse' in w for w in warnings)
+    # Counted as collected (main's collect_summary: the preview, job report and stitch report), never as "No address"
+    assert [(r['who'], r['labels']) for r in collect_summary(cons, groups)] == [('Kyle to collect', 1)]
+    assert by_store['Medibank Sydney']['collect'] == 'KYLE TO COLLECT'
     assert not any(w.startswith('No address for') for w in warnings)  # collected isn't "missing"
     # A blank address isn't collected by itself: it's "No address", for the user to fill in or tick
     blank = build_consignments({'B': _group('Medibank Sydney', 'OB600100100'), 'C': groups['C']})
@@ -80,6 +82,8 @@ def test_collected_consignments_are_left_out_of_the_courier_csv_and_count_their_
     edits = {by_store['Corio']['id']: {'collect': True, 'collect_by': 'Sam'}}
     cons, cartons, _ = build_consignments(groups, edits)
     assert {c['destination']['receiver'] for c in sendable(cons, cartons)[0]} == {'Chadstone'}
+    assert sorted((r['who'], r['labels']) for r in collect_summary(cons, groups)) == [('Kyle to collect', 1), ('Sam to collect', 1)]
+    assert next(x for x in cartons if x['store'] == 'Corio')['collect'] == 'SAM TO COLLECT'  # the label map says so
     # A file with only store names: nothing is collected by itself
     names_only = {'A': _group('Chadstone', 'OB600100100'), 'B': _group('Corio', 'OB600100100')}
     assert not any(c['collection']['on'] for c in build_consignments(names_only)[0])
@@ -242,3 +246,19 @@ def test_address_book_streets_are_offered_only_for_the_same_store(tmp_path, monk
     book.create({'receiver': 'Rouse Hill', 'line1': 'Shop GR009 Windsor Rd', 'suburb': 'ROUSE HILL', 'state': 'NSW', 'postcode': '2155'})
     offered = list(app_module._book_options(groups, {}).values())[0]
     assert [e['receiver'] for e, _ in offered] == ['Rouse Hill']
+
+
+def test_verified_addresses_come_before_the_official_datas_own_fill(tmp_path):
+    book = AddressBook(str(tmp_path / "book.db"))
+    _verified(book, 'Myer Brisbane', '91 Queen St', 'BRISBANE', 'QLD', '4001')
+    groups = {'A': _group('Target', 'OB600100100', '20 Adelaide St', 'Brisbane', 'QLD', '')}
+    cons, _, _ = build_consignments(groups, verified_place=book.verified_place)
+    sid = cons[0]['id']
+    # A postcode the official data filled in by itself (main's _postcode_fills) gives way to the verified one
+    auto = {sid: {'postcode': '4000', 'source': 'official', 'filled': 'From the official data: BRISBANE QLD 4000'}}
+    cons, _, _ = build_consignments(groups, auto, verified_place=book.verified_place)
+    assert cons[0]['destination']['postcode'] == '4001'
+    # One typed in ✏️ stays
+    typed = {sid: {'postcode': '4000'}}
+    cons, _, _ = build_consignments(groups, typed, verified_place=book.verified_place)
+    assert cons[0]['destination']['postcode'] == '4000'

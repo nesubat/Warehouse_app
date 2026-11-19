@@ -5,6 +5,7 @@ from flask import has_request_context, Flask, render_template, request, redirect
 import os
 import filecmp
 import shutil
+import tempfile
 import json
 import pymupdf as fitz
 import io
@@ -18,13 +19,14 @@ from werkzeug.utils import secure_filename
 from werkzeug.exceptions import HTTPException, InternalServerError
 from urllib.parse import urlencode, urlsplit
 from engine.label_shuffler.pdf_engine import process_and_shuffle_pdf
-from engine.packing_sheets.matrix_engine import scan_excel_tabs, generate_tab_map, generate_all_outputs, convert_legacy_excel_to_xlsx
+from engine.packing_sheets.matrix_engine import (scan_excel_tabs, generate_tab_map, generate_all_outputs, convert_legacy_excel_to_xlsx,
+                                                 job_groups, find_shared_job_numbers)
 from engine.core.core_math import job_series, JOB_NUMBER, unused_name, clean_file_name, close_if_open_elsewhere, save_if_open_elsewhere, clean_store_name, NOT_STORE_TABS, read_divider_barcodes, \
     free_name
 from engine.packing_sheets.subgroup_engine import execute_subgroups, SubgroupValidationError
 from engine.packing_labels.packing_label_generator import (_address_key, parse_packing_data, generate_packing_labels, PackCheckError, _norm, MAPPABLE_FIELDS,
                                      group_issues, issue_where, issue_text, _row_ranges,
-                                     detect_columns, header_columns, similar_addresses, cell_preview)
+                                     detect_columns, header_columns, similar_addresses, cell_preview, label_title)
 from openpyxl.utils.cell import column_index_from_string, get_column_letter
 from engine.addresses.address_book import AddressBook, AddressBookError
 from engine.addresses.address_import import build_review, apply_review, all_label_maps, ImportProblem
@@ -43,13 +45,13 @@ from engine.packing_labels.label_stitcher import (read_courier_csv, courier_csv_
 import threading
 from collections import Counter
 import secrets
-from engine.courier.courier_export import (unique_codes, build_consignments, detect_series, write_label_map, one_line, DEFAULT_FIXED,
+from engine.courier.courier_export import (collect_summary, unique_codes, build_consignments, detect_series, write_label_map, one_line, DEFAULT_FIXED,
                             write_courier_csv, open360_item_references, clean_export, load_export_defaults,
                             save_export_defaults, EXPORT_DEFAULTS, open360_items, write_open360_csv,
                             source_destinations, sendable, fill_store_names,
                             EDITABLE_FIELDS, load_service_usage, service_options, record_service_usage,
                             write_csv_recipe, csv_from_recipe, RECIPE_SUFFIX, CSV_KINDS)
-from engine.courier.courier_services import ServiceStore, ServiceError, LOGO_MAX_BYTES, LOGO_DIR_NAME, LEGACY_LOGO_DIR_NAME
+from engine.courier.courier_services import ServiceStore, ServiceError, LOGO_MAX_BYTES, LOGO_DIR_NAME, LEGACY_LOGO_DIR_NAME, REGION_FILTERS
 import openpyxl
 from engine.core import app_log, project_record, log_view, progress, env_file
 from engine.packing_labels.horizontal_distribution import read_horizontal, read_signature_file
@@ -408,6 +410,20 @@ def matrix():
 
     return _show('matrix.html', tabs=tabs, filename=filename)
 
+def _shared_jobs(previews, log):
+    """Job numbers in more than one pack, across every previewed tab ("J476699-01 is in Spring Sale | Pack 1, Easter |
+    Pack 1"), for the Blueprint Previews: the warning the download page gives, before anything is made. Each preview's
+    'pack_jobs' (Packing Sheets' generate_tab_map), or its blueprint's (horizontal labels' read_horizontal)."""
+    groups = []
+    for bp in previews:
+        pack_jobs = bp.get('pack_jobs') or (bp.get('blueprint') or {}).get('pack_jobs') or []
+        groups += job_groups(bp['sheet_name'], pack_jobs)
+    shared = find_shared_job_numbers(groups)
+    for w in shared:
+        log.warning("  needs a look: job number %s", w)
+    return shared
+
+
 @app.route('/preview', methods=['POST'])
 def preview():
     filename = request.form.get('filename')
@@ -454,9 +470,11 @@ def preview():
                 })
                 
     blueprints_json = json.dumps(blueprints)
+    shared_job_warnings = _shared_jobs(previews, log_sheets)
     log_sheets.info("Preview ready in %.2fs", time.perf_counter() - started)
 
-    return _show('matrix.html', _at='/matrix', tabs=all_tabs, previews=previews, filename=filename, user_inputs=user_inputs, blueprints_json=blueprints_json)
+    return _show('matrix.html', _at='/matrix', tabs=all_tabs, previews=previews, filename=filename, user_inputs=user_inputs,
+                 blueprints_json=blueprints_json, shared_job_warnings=shared_job_warnings, no_tabs=not selected_tabs)
 
 @app.route('/generate', methods=['POST'])
 def generate():
@@ -583,13 +601,16 @@ def newest_first(folder, names):
 
 
 def _generation_report(job, project, shipment_reference, sheet_warnings, courier_warnings,
-                       all_cartons, cartons, consignments, by_number, service, sender, csv_formats=None, ref_issues=None):
+                       all_cartons, cartons, consignments, by_number, service, sender, csv_formats=None, ref_issues=None,
+                       collect=None):
     """The job report on page 1 of the packing labels: job number, project, and what needs a look while preparing
-    labels (draw_report_pages). Read before Generate saves the new addresses to the address book."""
+    labels (draw_report_pages). Read before Generate saves the new addresses to the address book. collect:
+    _collect_lines(), the packs collected rather than sent (counted on their own, not as left out)."""
     def receiver(c):
         d = c['destination']
         return d['receiver'] + (f" (Attn {d['contact']})" if d.get('contact') else '')
-    left_out = [x for x in all_cartons if x not in cartons]
+    collect = collect or []
+    left_out = [x for x in all_cartons if x not in cartons and not by_number[x['consignment']].get('collect')]
     try:
         new_addresses = [c for c in consignments if not ADDRESS_BOOK.at_address(c['destination'])]
     except Exception:
@@ -616,6 +637,8 @@ def _generation_report(job, project, shipment_reference, sheet_warnings, courier
                    + (f" - {w['detail']}" if w.get('detail') else '') for w in sheet_warnings]},
         {'title': f"Going to installers - {len(installers)} pack{'s' if len(installers) != 1 else ''} labelled for the installer",
          'level': 'info', 'items': [f"{who} x{len(refs)}" for who, refs in by_installer.items()]},
+        {'title': "Collected, not sent - no courier label by design", 'level': 'info',
+         'items': [line['text'] + (f" ({line['detail']})" if line['detail'] else '') for line in collect]},
     ]
     facts = [("Packing labels", len(all_cartons)), ("Courier labels to come", len(cartons)), ("Consignments", len(consignments)),
              ("Installer packs", len(installers)),
@@ -624,6 +647,9 @@ def _generation_report(job, project, shipment_reference, sheet_warnings, courier
                          if consignments else (service or '-'))]
     if csv_formats:
         facts.append(("Courier CSV", " + ".join(CSV_FORMATS[f] for f in csv_formats)))
+    for line in collect:  # 'Kyle to collect: 6 labels'
+        who, count = line['text'].rsplit(': ', 1)
+        facts.insert(2, (who, count.split()[0]))
     if left_out:
         facts.insert(2, ("Not in courier CSV", len(left_out), 'bad'))
     return {'title': "Packing Labels Only", 'job': job, 'project': project,
@@ -687,7 +713,8 @@ def _keep_earlier_session(folder, new_map):
 
 def _stitch_file(name):
     """The app's own stitching files, kept out of the project's file lists."""
-    return name == CURRENT_RUN_FILE or (name.startswith(('stitch_session', 'stitch_matches')) and name.endswith('.json'))
+    return name == CURRENT_RUN_FILE or (name.startswith(('stitch_session', 'stitch_matches', 'stitch_history'))
+                                        and name.endswith('.json'))
 
 
 CURRENT_RUN_FILE = "stitch_run.json"  # the run picked on the Stitch page
@@ -721,17 +748,25 @@ def _courier_pdfs(folder, names):
     return pdfs
 
 
-def _plan(folder, label_map, pdfs, add_unmatched=None):
+def _plan(folder, label_map, pdfs, add_unmatched=None, layers=None, rebook=None, base=None):
     """Matches every courier label to its packing label from the labels' text and the matches saved by hand (fast:
-    nothing is drawn) and keeps the result for the matching page. Returns (plan, session)."""
+    nothing is drawn) and keeps the result for the matching page. layers / rebook / base: the courier PDFs by stitch,
+    the choices for packs booked again and the earlier stitch this one builds on (_stitch_base); left out, the
+    session's own (Save, Finalise and Add on the matching page go on with the stitch started on the Stitch page).
+    Returns (plan, session)."""
     started = time.perf_counter()
     progress.stage("Reading the courier labels and matching them", 2, 10)
     manual = _read_json(_run_file(folder, 'matches', label_map.get('_run')), {})
-    log_stitch.info("Match %s: %s, %d saved hand match(es)", os.path.basename(folder),
-                    ", ".join(f"{n} ({len(d) // 1024} KB)" for n, d in pdfs), len(manual))
-    plan = plan_stitch(folder, label_map, pdfs, manual)
-    session = match_session(label_map, plan)
     old = _read_json(_run_file(folder, 'session', label_map.get('_run')), {})
+    layers = old.get('layers') if layers is None else layers
+    rebook = (old.get('rebook_choices') or {}) if rebook is None else rebook
+    base = old.get('base') or {} if base is None else base
+    log_stitch.info("Match %s: %s, %d saved hand match(es)%s", os.path.basename(folder),
+                    ", ".join(f"{n} ({len(d) // 1024} KB)" for n, d in pdfs), len(manual),
+                    f", built on stitch {base['id']} ({base.get('output')})" if base.get('id') else '')
+    plan = plan_stitch(folder, label_map, pdfs, manual, layers, rebook)
+    session = match_session(label_map, plan)
+    session.update(layers=layers, rebook_choices=rebook, base=base)
     session['added_unmatched'] = old.get('added_unmatched', True) if add_unmatched is None else add_unmatched
     session['output'] = old.get('output') if old.get('output') and os.path.isfile(os.path.join(folder, old['output'])) else None
     _write_json(_run_file(folder, 'session', label_map.get('_run')), session)
@@ -741,20 +776,49 @@ def _plan(folder, label_map, pdfs, add_unmatched=None):
     return plan, session
 
 
-def _remove_old_labels(folder, keep=None, only=None):
-    """Deletes the earlier Complete Labels PDFs (a new one replaces them), so the folder holds one per run. only: the
-    names of this run's earlier ones, when the project has several runs (another run's are never touched).
-    Returns the ones that couldn't be deleted (open in a PDF viewer)."""
-    locked = []
-    for f in os.listdir(folder):
-        if f.startswith("Complete Labels") and f.endswith(".pdf") and f != keep and (only is None or f in only):
-            try:
-                os.remove(os.path.join(folder, f))
-                log_stitch.info("  removed the earlier %s", f)
-            except OSError as e:
-                log_stitch.warning("  couldn't remove the earlier %s (%s) - open in a PDF viewer?", f, e)
-                locked.append(f)
-    return locked
+def _history(folder, label_map):
+    """This run's stitches, oldest first: [{'id', 'output' (its Complete Labels PDF, kept), 'when', 'base' (the id of
+    the stitch it was built on, or None), 'layers' (the courier PDFs by stitch, the base's first), 'added', 'rebook'
+    (choices for packs booked again), 'placed', 'expected', 'new', 'remaining' ([{'slot', 'page'}] still without a
+    courier label), 'not_in_csv', 'collected'}]. A run stitched before stitches were kept has its last stitch (its
+    session) as stitch 1."""
+    run = label_map.get('_run')
+    data = _read_json(_run_file(folder, 'history', run), None)
+    if data is not None:
+        return data.get('stitches') or []
+    session = _read_json(_run_file(folder, 'session', run), {})
+    if session.get('finalised') and session.get('output') and session.get('files'):
+        return [{'id': 1, 'output': session['output'], 'when': '', 'base': None, 'layers': [session['files']],
+                 'added': session['files'], 'rebook': session.get('rebook_choices') or {}, 'placed': session.get('placed'),
+                 'expected': session.get('expected'), 'new': session.get('placed'), 'remaining': None,
+                 'not_in_csv': None, 'collected': None}]
+    return []
+
+
+def _stitch_base(history, wanted):
+    """The stitch a new one builds on: the one picked on the Stitch page ('base': its id), 'none' for a fresh start,
+    else the latest."""
+    if wanted == 'none' or not history:
+        return None
+    return next((h for h in history if str(h['id']) == str(wanted)), history[-1])
+
+
+def _keep_upload(folder, name, data, taken=()):
+    """An uploaded courier label PDF saved in the project under its own name, or a new one when a different file of
+    that name is there already (an earlier stitch's PDF is never overwritten). Returns the name it's kept under."""
+    path = os.path.join(folder, name)
+    if os.path.isfile(path):
+        with open(path, 'rb') as f:
+            if f.read() == data:
+                return name
+        name = unused_name(folder, name)
+        path = os.path.join(folder, name)
+    elif name in taken:
+        name = unused_name(folder, name)
+        path = os.path.join(folder, name)
+    with open(path, 'wb') as f:
+        f.write(data)
+    return name
 
 
 def _stitch_logos(folder, label_map):
@@ -846,17 +910,29 @@ def _finalise(folder, label_map, pdfs, add_unmatched=True):
     output_name = free_name(folder, numbered_name(folder, "Complete Labels", label_map.get('consignment_reference'), project_label,
                                                   datetime.now().strftime("%y%m%d_%H%M")))
     started = time.perf_counter()
+    base = session.get('base') or {}
     try:
         result = render_stitch(folder, label_map, pdfs, plan, os.path.join(folder, output_name), add_unmatched,
-                               logos=_stitch_logos(folder, label_map))
+                               logos=_stitch_logos(folder, label_map), built_on=base.get('output') or '')
     except Exception:
         log_stitch.exception("Stitch FAILED after %.2fs", time.perf_counter() - started)
         raise
     run = label_map.get('_run') or _current_run(folder)  # the run it started on, not one picked since
+    # Every stitch's Complete Labels is kept (a later one can be built on any of them): listed with the run's history
+    history = _history(folder, label_map)
+    layers = session.get('layers') or [plan['files']]
+    history.append({'id': max([h['id'] for h in history], default=0) + 1, 'output': output_name,
+                    'when': datetime.now().strftime('%d/%m/%Y %I:%M %p').replace(' 0', ' '), 'base': base.get('id'),
+                    'layers': layers, 'added': layers[-1] if len(layers) > (base.get('layers') or 0) else [],
+                    'rebook': session.get('rebook_choices') or {}, 'placed': len(result['placed']),
+                    'expected': session.get('expected'), 'new': len(plan.get('new_slots', [])),
+                    'remaining': [{'slot': m['slot'], 'page': m['page']} for m in result.get('missing_pages', []) if not m['not_in_csv']],
+                    'not_in_csv': sum(1 for m in result.get('missing_pages', []) if m['not_in_csv']),
+                    'collected': len(plan.get('collected', []))})
+    _write_json(_run_file(folder, 'history', run), {'stitches': history})
     files = label_map.setdefault('files', {})
-    mine = set(files.get('complete_labels') or [])
-    locked = _remove_old_labels(folder, keep=output_name, only=None if len(_label_maps(folder)) == 1 else mine)
-    files['complete_labels'] = [output_name] + [f for f in locked if f in mine]
+    files['complete_labels'] = list(dict.fromkeys(list(files.get('complete_labels') or []) + [output_name]))
+    locked = []
     if run:
         _write_json(os.path.join(folder, run), label_map)
     source = _service_csv(folder, label_map)
@@ -882,7 +958,8 @@ def _finalise(folder, label_map, pdfs, add_unmatched=True):
         log_stitch.info("  ... and %d more without a courier label (all in logs/warehouse.log)", len(result['without_label']) - 8)
     for d in result['duplicates']:
         log_stitch.warning("  duplicate %s p%s: %s (first used %s)", d['file'], d['page'], d['item_reference'], d['first'])
-    return output_name, {**result, 'session': session, 'complete': plan['complete']}, locked
+    return output_name, {**result, 'session': session, 'complete': plan['complete'],
+                         'new_slots': plan.get('new_slots', [])}, locked
 
 
 def _start_finalise(folder, label_map, pdfs, add_unmatched, **extra):
@@ -899,6 +976,8 @@ def _start_finalise(folder, label_map, pdfs, add_unmatched, **extra):
                                    'added_unmatched': add_unmatched, 'locked': locked, **extra,
                                    'unmatched': len(result['unmatched']),  # really matched nothing (hand matches aren't)
                                    'waiting': sum(1 for w in result['without_label'] if not w.endswith("(not in the courier CSV)")),
+                                   'new': len(result.get('new_slots', [])),
+                                   'built_on': ((result.get('session') or {}).get('base') or {}).get('output'),
                                    # each packing label still without a courier label, with its page in the new file
                                    'without': [m for m in result.get('missing_pages', []) if not m['not_in_csv']],
                                    'not_in_csv': [m for m in result.get('missing_pages', []) if m['not_in_csv']]}
@@ -908,6 +987,15 @@ def _start_finalise(folder, label_map, pdfs, add_unmatched, **extra):
             progress.finish()
             finished.set()
     threading.Thread(target=work, daemon=True, name="stitch").start()
+
+
+def _history_view(folder, history):
+    """The run's stitches for the Stitch page, newest first, each with the file it built on and every courier PDF
+    in it (data for 'Build on': which ticked PDFs it already has)."""
+    by_id = {h['id']: h for h in history}
+    return [{**h, 'exists': os.path.isfile(os.path.join(folder, h['output'])),
+             'base_output': (by_id.get(h['base']) or {}).get('output', ''),
+             'files': [f for layer in h['layers'] for f in layer]} for h in reversed(history)]
 
 
 @app.route('/stitch/<project_name>', methods=['GET', 'POST'])
@@ -939,12 +1027,17 @@ def stitch_page(project_name):
     info = {'packs': sum(1 for sl in slots if not sl['not_in_csv']),
             'boxed': sum(1 for sl in slots if sl['boxes'] > 1 and sl['box'] == 1),
             'with_code': sum(1 for pk in (p for ps in label_map.get('stores', {}).values() for p in ps) if pk.get('open360_code')),
-            'left_out': len(label_map.get('not_in_courier_csv') or []),
+            'left_out': sum(1 for x in label_map.get('not_in_courier_csv') or [] if not x.get('collect')),
+            'collected': sum(1 for x in label_map.get('not_in_courier_csv') or [] if x.get('collect')),
             'latest': stitched[0] if stitched else None, 'stitched': stitched, 'candidates': candidates,
             'matching': bool(session and not session.get('complete') and (session.get('unmatched') or session.get('waiting'))
                              and not session.get('finalised')),
             'csvs': _courier_csv_choices(folder, label_map), 'service_csv': _service_csv(folder, label_map),
             'runs': _run_choices(folder, map_name)}
+    info['matching'] = info['matching'] or bool(session and not session.get('finalised') and any(
+        r.get('choice') not in ('new', 'keep') for r in session.get('rebooked') or []))
+    history = _history(folder, label_map)
+    info['history'] = _history_view(folder, history)
     if request.method == 'GET':
         return _show('stitch.html', project=os.path.basename(folder), info=info)
 
@@ -966,7 +1059,12 @@ def stitch_page(project_name):
         label_map.setdefault('files', {})['service_csv'] = source  # kept: Finalise on the matching page uses it too
         _write_json(os.path.join(folder, map_name), label_map)
         log_stitch.info("Stitch %s: services and addresses from %s", os.path.basename(folder), source)
-    pdfs = []
+    # Built on an earlier stitch (the latest unless another is picked): its courier PDFs and choices come first, the
+    # new ones after them, so nothing it placed is lost and a pack booked again is asked about
+    base = _stitch_base(history, request.form.get('base'))
+    base_layers = [list(layer) for layer in (base['layers'] if base else [])]
+    in_base = {f for layer in base_layers for f in layer}
+    added = []
     for upload in request.files.getlist('labels'):
         if upload and upload.filename:
             name = secure_filename(upload.filename) or 'courier-labels.pdf'
@@ -975,22 +1073,32 @@ def stitch_page(project_name):
                                        error=f"{upload.filename} isn't a PDF. Upload the label PDF from the courier portal.")
             if name in own:
                 name = f"courier-{name}"
-            data = upload.read()
-            with open(os.path.join(folder, name), 'wb') as f:  # kept with the project
-                f.write(data)
-            pdfs.append((name, data))
+            name = _keep_upload(folder, name, upload.read(), added)  # kept with the project
+            if name not in in_base and name not in added:
+                added.append(name)
     for name in request.form.getlist('existing'):
         name = os.path.basename(name)
-        if name in candidates and name not in {n for n, _ in pdfs}:
-            with open(os.path.join(folder, name), 'rb') as f:
-                pdfs.append((name, f.read()))
-    if not pdfs:
+        if name in candidates and name not in in_base and name not in added:
+            added.append(name)
+    layers = base_layers + ([added] if added else [])
+    names = [f for layer in layers for f in layer]
+    pdfs = _courier_pdfs(folder, names)
+    gone = [n for n in names if n not in {m for m, _ in pdfs}]
+    if gone:
+        return _show('stitch.html', project=os.path.basename(folder), info=info,
+                     error=f"{', '.join(gone)} of the stitch you're building on isn't in the project folder any more: "
+                           "put it back, or pick another stitch to build on.")
+    if not added and not base:
         log_stitch.warning("Stitch %s: no courier label PDF chosen", os.path.basename(folder))
         return _show('stitch.html', project=os.path.basename(folder), info=info,
                                error="Choose the courier label PDF (upload it, or tick one already in this project).")
+    log_stitch.info("Stitch %s: %s, new: %s", os.path.basename(folder),
+                    f"built on stitch {base['id']} ({base['output']})" if base else "a fresh stitch", added or 'none')
     add_unmatched = request.form.get('unmatched', 'add') != 'leave'
     try:
-        plan, session = _plan(folder, label_map, pdfs, add_unmatched)
+        plan, session = _plan(folder, label_map, pdfs, add_unmatched, layers=layers,
+                              rebook=dict(base['rebook'] or {}) if base else {},
+                              base={'id': base['id'], 'output': base['output'], 'layers': len(base_layers)} if base else {})
         if not plan['complete']:
             # Something to match by hand: straight to the matching page; nothing is stitched until Finalise
             return redirect(url_for('stitch_match_page', project_name=os.path.basename(folder)))
@@ -999,9 +1107,10 @@ def stitch_page(project_name):
         log_stitch.warning("Stitch stopped: %s", e)
         return _show('stitch.html', project=os.path.basename(folder), info=info, error=str(e))
     info.update(latest=output_name, stitched=[output_name], matching=False,
-                candidates=newest_first(folder, list(set(candidates) | {n for n, _ in pdfs})))
+                candidates=newest_first(folder, list(set(candidates) | {n for n, _ in pdfs})),
+                history=_history_view(folder, _history(folder, label_map)))
     return _show('stitch.html', project=os.path.basename(folder), info=info, report=report,
-                           files=[n for n, _ in pdfs], locked=locked)
+                           files=added, locked=locked)
 
 
 @app.route('/stitch/<project_name>/match')
@@ -1030,7 +1139,11 @@ def stitch_label_image(project_name, index):
         return "Not found", 404
     folder = found[0]
     session = _read_json(_run_file(folder, 'session'), {})
-    rows = session.get('unmatched') or []
+    if request.args.get('list') == 'rebooked':  # a pack booked again: its earlier or its new courier label
+        which = 'earlier' if request.args.get('which') == 'earlier' else 'new'
+        rows = [r[which] for r in session.get('rebooked') or []]
+    else:
+        rows = session.get('unmatched') or []
     if not 0 <= index < len(rows):
         return "Not found", 404
     row, dpi = rows[index], 200 if request.args.get('size') == 'zoom' else 70
@@ -1060,6 +1173,19 @@ def _valid_matches(folder, matches):
     return {k: v for k, v in (matches or {}).items() if k in known_keys and v in known_slots}, session, known_keys
 
 
+def _save_rebook(folder, sent):
+    """The choices made on the matching page for packs booked again ({new courier page key: 'new' | 'keep'}), kept in
+    the session for Finalise. Only the packs it lists count."""
+    path = _run_file(folder, 'session')
+    session = _read_json(path, {})
+    known = {r['new']['key'] for r in session.get('rebooked') or []}
+    choices = dict(session.get('rebook_choices') or {})
+    choices.update({k: v for k, v in (sent or {}).items() if k in known and v in ('new', 'keep')})
+    session['rebook_choices'] = choices
+    _write_json(path, session)
+    return choices
+
+
 def _save_matches(folder, matches, known_keys):
     """The page's pairs replace what was saved for its courier labels (a pair undone there is dropped too)."""
     saved = {k: v for k, v in _read_json(_run_file(folder, 'matches'), {}).items() if k not in known_keys}
@@ -1079,13 +1205,16 @@ def stitch_match_save(project_name):
     folder, _, label_map = found
     if (STITCH_JOBS.get(folder) or {}).get('state') == 'running':
         return {'error': "Still stitching - wait for it to finish."}, 409
-    sent = (request.get_json(silent=True) or {}).get('matches') or {}
+    body = request.get_json(silent=True) or {}
+    sent = body.get('matches') or {}
     matches, session, known_keys = _valid_matches(folder, sent)
     log_stitch.info("Matching page save %s: %d pair(s) sent, %d valid (%d ignored: label or pack no longer waiting)",
                     os.path.basename(folder), len(sent), len(matches), len(sent) - len(matches))
-    if not known_keys:
+    if not known_keys and not session.get('rebooked'):
         return {'error': "Nothing to match on this page any more: open it again."}, 409
-    _save_matches(folder, matches, known_keys)
+    if known_keys:
+        _save_matches(folder, matches, known_keys)
+    _save_rebook(folder, body.get('rebook'))
     try:
         plan, _ = _plan(folder, label_map, _courier_pdfs(folder, session.get('files') or []))
     except StitchError as e:
@@ -1108,6 +1237,10 @@ def stitch_finalise(project_name):
     matches, session, known_keys = _valid_matches(folder, body.get('matches'))
     if known_keys and 'matches' in body:
         _save_matches(folder, matches, known_keys)
+    choices = _save_rebook(folder, body.get('rebook'))
+    undecided = [r['slot'] for r in session.get('rebooked') or [] if choices.get(r['new']['key']) not in ('new', 'keep')]
+    if undecided:
+        return {'error': f"Choose the new or the earlier courier label for {', '.join(undecided)} (booked again) first."}, 400
     add_unmatched = bool(body.get('add_unmatched', True))
     pdfs = _courier_pdfs(folder, session.get('files') or [])
     if not pdfs:
@@ -1141,18 +1274,24 @@ def stitch_add_pdfs(project_name):
             return {'error': f"{upload.filename} isn't a PDF."}, 400
         if name in own or name.startswith("Complete Labels"):
             name = f"courier-{name}"
-        upload.save(os.path.join(folder, name))
+        name = _keep_upload(folder, name, upload.read(), added)
         if name not in names:
             names.append(name)
-        added.append(name)
+            added.append(name)
     if not added:
-        return {'error': "Choose one or more courier label PDFs."}, 400
+        return {'error': "Choose one or more courier label PDFs (new ones: these are in this stitch already)."}, 400
     log_stitch.info("Matching page: courier label PDF(s) added to %s: %s", os.path.basename(folder), added)
-    locked = _remove_old_labels(folder)
+    locked = []  # every stitch's Complete Labels is kept
+    # They join this stitch's own courier PDFs (after the ones of the stitch it builds on)
+    layers = [list(layer) for layer in session.get('layers') or []]
+    first_new = (session.get('base') or {}).get('layers') or 0
+    if len(layers) <= first_new:
+        layers.append([])
+    layers[-1] += added
     pdfs = _courier_pdfs(folder, names)
     add_unmatched = session.get('added_unmatched', True)
     try:
-        plan, _ = _plan(folder, label_map, pdfs, add_unmatched)
+        plan, _ = _plan(folder, label_map, pdfs, add_unmatched, layers=layers if session.get('layers') else None)
     except StitchError as e:
         return {'error': str(e)}, 400
     if plan['complete']:
@@ -1862,6 +2001,18 @@ def _edits_field(form):
     return data if isinstance(data, dict) else {}
 
 
+def _tab_layouts(form, tabs):
+    """Each tab's item-box layout, as its own Customize Cell Layout set it ('attribute_order::<tab>': the blocks top
+    to bottom). A tab's rows of the file differ from another's ('row_4' is Kinds in one, a description in another),
+    so each has its own. A tab with none sent uses the page's 'attribute_order'. {tab: [blocks]}"""
+    out = {}
+    for tab in tabs:
+        blocks = [b for b in str(form.get(f'attribute_order::{tab}') or '').split(',') if b and b != 'empty']
+        if blocks:
+            out[tab] = blocks
+    return out
+
+
 def _consignment_edits(form):
     """Edits made in the preview's consignment table, sent back as JSON in a hidden field."""
     return {str(k): v for k, v in _edits_field(form).items() if isinstance(v, dict)}
@@ -1945,6 +2096,57 @@ def _mapping_view(filepath, header_row, tab, choices, mode='labels'):
     return {'header_row': header_row, 'columns': columns, 'items': items, 'by_hand': sum(1 for i in items if i['chosen'])}
 
 
+def _label_serials(pack_groups, tab_of, horizontal):
+    """Each pack's serial in its tab, in the distribution file's order: '01T1', '02T1' ... '01T2' (horizontal files:
+    '03T1P2', the store's number in its tab, T + the tab, P + the pack). It's printed before the store name on the
+    packing label (label_title), starts the label's Open360 Item Reference, and names the preview's item cards.
+    tab_of: {pack key: its tab's number among the selected tabs}."""
+    if horizontal:
+        return {key: g['serial'] for key, g in pack_groups.items()}
+    per_tab = Counter(tab_of.values())
+    seen, serials = Counter(), {}
+    for key in pack_groups:
+        n = tab_of[key]
+        seen[n] += 1
+        serials[key] = f"{seen[n]:0{max(2, len(str(per_tab[n])))}d}T{n}"
+    return serials
+
+
+def _postcode_fills(pack_groups, edits, log=None):
+    """Postcodes the official data fills in by itself (address_reference.postcode_for): every Excel address with a
+    suburb and no postcode, not edited by the user (nor reset to Excel after a fill: 'no_fill'), whose suburb is one
+    place with one postcode (the state written decides between places of that name; a suburb New Zealand has too
+    needs the state). Each is an edit like a click on its "Use ..." fix, tagged 'official', with 'filled' saying what
+    was filled; the preview sends it back, so Generate gets the same.
+    Returns (edits with the fills, {consignment id: why its postcode was left to the user})."""
+    if not address_reference.available():
+        return edits, {}
+    out, notes, filled = dict(edits), {}, 0
+    for sid, dest in source_destinations(pack_groups).items():
+        edit = edits.get(sid) or {}
+        if dest['postcode'] or not dest['suburb'] or edit.get('no_fill') or any(k in edit for k in EDITABLE_FIELDS):
+            continue
+        # The verified addresses settle this suburb: their postcode goes in (build_consignments), not the official one
+        if (dest['line1'] or dest['line2']) and _verified_place(dest['suburb'], dest['state'], dest['country']):
+            continue
+        try:
+            fill, why = address_reference.postcode_for(dest['suburb'], dest['state'], dest['country'])
+        except Exception as e:  # the address is left as it is: the usual checks still flag it
+            log_book.warning("Postcode lookup failed for %s: %s", one_line(dest), e)
+            continue
+        if fill:
+            out[sid] = {**edit, **{k: dest[k] for k in EDITABLE_FIELDS}, 'postcode': fill['postcode'],
+                        'state': fill['state'], 'source': 'official', 'filled': f"From the official data: {fill['place']}"}
+            filled += 1
+        elif why:
+            notes[sid] = why
+    if log and (filled or notes):
+        log.info("  postcodes filled from the official data: %d; left to the user: %d", filled, len(notes))
+        for why in notes.values():
+            log.info("    postcode not filled: %s", why)
+    return out, notes
+
+
 def _receiver_groups(consignments, separate=()):
     """Consignments for the same receiver (a store, or an installer) at different addresses, put next to each other
     so they can be merged into one in the preview. Names count as the same when they're equal ignoring capitals,
@@ -1990,7 +2192,7 @@ def _receiver_groups(consignments, separate=()):
         elif len(members) > 1:
             addressed = [m for m in members if not m.get('no_address')]
             similar = all(similar_addresses(one_line(addressed[0]['destination']), one_line(m['destination'])) for m in addressed[1:])
-            info = [{'number': m['number'], 'receiver': m['destination']['receiver'],
+            info = [{'number': m['number'], 'id': m.get('id', ''), 'receiver': m['destination']['receiver'],
                      'address': one_line(m['destination']) or 'no address', 'cartons': len(m['cartons']),
                      'no_address': bool(m.get('no_address')),
                      'service': m.get('service_code') or '', 'service_used': m.get('service_code_used') or '',
@@ -2147,9 +2349,9 @@ def _unfixed_preview_problems(consignments, refs):
     for c in consignments:
         d = c['destination']
         problems = []
-        if c['collection']['on']:
-            pass  # collected from the warehouse: no address needed
-        elif c.get('no_address'):
+        if c.get('collect'):
+            continue  # collected, not sent: no address by design (the job report counts them)
+        if c.get('no_address'):
             problems.append("No address: left out of the courier CSV")
         else:
             au = (d.get('country') or 'AU').upper() == 'AU'
@@ -2204,6 +2406,13 @@ def _review(previews, cartons, courier_warnings):
         numbers = list(dict.fromkeys(int(n) for n in re.findall(r"#(\d+)", w) + re.findall(r"^Consignment (\d+)", w)))
         courier.append({'text': w, 'major': w.startswith(MAJOR_COURIER_WARNINGS), 'numbers': numbers})
     return {'file': file, 'specs': list(specs.values()), 'courier': courier}
+
+
+def _collect_lines(summary):
+    """collect_summary() as the preview's and the job report's lines: 'Kyle to collect: 6 labels', with each pack's count
+    ('Pack 1: 2 · Pack 2: 4') and the consignments they're in."""
+    return [{'text': f"{s['who']}: {s['labels']} label{'s' if s['labels'] != 1 else ''}",
+             'detail': " · ".join(f"{name}: {n}" for name, n in s['packs']), 'numbers': s['numbers']} for s in summary]
 
 
 def _option_view(entry, why, current=None):
@@ -2466,7 +2675,7 @@ def _check_against_book(consignments, edits, book_options=None):
     # a suburb, state, postcode, country or street doesn't exist there; then the address book's options and hints;
     # then addresses that are only new to the address book (they're saved on Generate); then the rest
     def rank(c):
-        if c['book'] == 'missing':
+        if c['book'] == 'missing' and not c.get('collect'):
             return 0
         if c['ref']['level'] in ('mismatch', 'note') and not c['ref'].get('soft'):
             return 1
@@ -3106,8 +3315,9 @@ def _signature_note(signature):
 
 def _keep_signature_upload(upload, filepath, tabs):
     """Keeps the Signature Links file sent with a horizontal distribution file next to it (an older one is
-    removed, so a re-scan without one doesn't use it). upload: the uploaded file, or a project's file path. With a Label Plugin tab, the tabs it describes get
-    their header rows filled in (left unticked, as every tab is). Returns (user_inputs or None, error text or None)."""
+    removed, so a re-scan without one doesn't use it). upload: the uploaded file, or a project's file path. With a Label Plugin tab, the tabs it describes come
+    with their header rows filled in, still unticked: the user ticks the tabs to use, as on Packing Sheets.
+    Returns (user_inputs or None, error text or None)."""
     path = _signature_path(filepath)
     if os.path.exists(path):
         os.remove(path)
@@ -3139,6 +3349,50 @@ def _keep_signature_upload(upload, filepath, tabs):
         # Header rows filled in from the Label Plugin; every tab starts unticked, as in every tool: the user picks them
         inputs[tab] = {'selected': False, 'header_row': str(above)}
     return inputs, None
+
+
+def _sheets_for_labels(project_dir, excel_path, filename, tabs, blueprints, log):
+    """The Packing Sheet and Signature Links of a horizontal file whose labels were made without a Signature Links
+    file: Packing Sheets (generate_all_outputs, Excel) run on it with every pack of each tab, from the layout the
+    labels were read with (read_horizontal's blueprint: the first Packing Spec cell on the pack row, the first item's
+    job number, the store column). Only the two files go into the project, under their usual names. The labels don't
+    wait on it: a tab it can't do, or Excel failing, is a note on the result page.
+    Returns ([file names put in the project], note: why it wasn't (fully) made, '' when it was)."""
+    usable, skipped = [], []
+    for tab in tabs:
+        b = blueprints.get(tab) or {}
+        if b.get('final_file'):  # a Packing Sheets output already: its codes would be coded again
+            skipped.append(f"{tab} already has packing-sheet code columns (a Final file): use its own Signature Links file")
+        elif not b.get('start_cell') or not b.get('job_cell'):
+            skipped.append(f"{tab} has no Packing Spec columns on its pack header row (Packing Sheets reads them there)")
+        else:
+            usable.append(tab)
+    note = "; ".join(skipped)
+    if not usable:
+        log.info("  no Packing Sheet made: %s", note)
+        return [], f"No Packing Sheet or Signature Links made: {note}."
+    made = []
+    try:
+        progress.stage("Making the Packing Sheet and Signature Links", 99, 100)
+        tab_data, inputs = {}, {}
+        for tab in usable:
+            b = blueprints[tab]
+            tab_data[tab] = generate_tab_map(excel_path, tab, b['start_cell'], b['job_cell'], b['store_col'])['backend_data']
+            inputs[tab] = {'start': b['start_cell'], 'job': b['job_cell'], 'store': b['store_col'],
+                           'selected_packs': [p['name'] for p in tab_data[tab]['pack_ranges']]}
+        with tempfile.TemporaryDirectory() as work:
+            with app_log.step(log, f"  Packing Sheet and Signature Links for {', '.join(usable)}"):
+                _, sheet, links, _ = generate_all_outputs(excel_path, filename, usable, inputs, tab_data, work)
+            for name in (sheet, links):
+                if name:
+                    kept = unused_name(project_dir, name)
+                    shutil.move(os.path.join(work, name), os.path.join(project_dir, kept))
+                    made.append(kept)
+    except Exception as e:
+        log.exception("  the Packing Sheet couldn't be made (the labels are done): %s", e)
+        return made, f"The labels are done, but the Packing Sheet and Signature Links couldn't be made: {e}. Make them " \
+                     "on the Packing Sheets page."
+    return made, (f"Packing Sheet made for {', '.join(usable)} only: {note}." if note else '')
 
 
 def _distribution_page(mode):
@@ -3253,6 +3507,11 @@ def _distribution_page(mode):
             'header_row': request.form.get(f'header_row_{tab}', '1')
         }
 
+    # Tabs start unticked, so Auto-Map (or Generate) with none ticked says so instead of quietly showing nothing
+    if not selected_tabs and ('preview' in request.form or 'generate' in request.form):
+        log.info("%s %s: no tab ticked", 'Generate' if 'generate' in request.form else 'Preview', filename)
+        return show(tabs=all_tabs, filename=filename, user_inputs=user_inputs, no_tabs=True)
+
     # Action: Update Previews
     if 'preview' in request.form:
         # The shared address book's latest, if the last pull is over a minute old: a few seconds at most, then the
@@ -3268,7 +3527,7 @@ def _distribution_page(mode):
         log.info("  file saved %s; open in Excel: %s", file_note['saved_at'], excel or 'no')
         previews = []
         header_rows = {}  # each tab's header row as a number (a blank, 0 or text one is read as row 1)
-        first_tab_groups = None  # the first readable tab's packs: its first pack is the live cell preview
+        tab_groups = {}  # each tab's packs as read here: its live cell preview, and the consignments (read once)
         for tab in selected_tabs:
             choices = _column_choices(request.form, tab, mode)
             try:
@@ -3289,8 +3548,7 @@ def _distribution_page(mode):
                               tab, header_row, total_packs, total_stores, last_row, len(warnings))
                 for w in warnings:  # each on its own line, where it is and what it is, for the Logs page
                     (log.warning if w.get('major') else log.info)("    needs a look: %s", issue_text(w))
-                if first_tab_groups is None and pack_groups:
-                    first_tab_groups = pack_groups
+                tab_groups[tab] = pack_groups
 
                 previews.append({
                     'sheet_name': tab, 
@@ -3300,6 +3558,7 @@ def _distribution_page(mode):
                     'found_headers': found_headers, # Pass headers to the UI
                     'warnings': warnings,
                     'mapping': mapping,
+                    'blueprint': found_headers.get('blueprint'),  # horizontal files: the layout, as Packing Sheets shows it
                     'error': None
                 })
             except PackCheckError as e:
@@ -3309,7 +3568,8 @@ def _distribution_page(mode):
                     log.warning("    %s", issue_text(i))
                 for w in e.warnings:
                     log.info("    needs a look: %s", issue_text(w))
-                previews.append({'sheet_name': tab, 'error': True, 'issues': e.issues, 'warnings': e.warnings, 'mapping': mapping})
+                previews.append({'sheet_name': tab, 'error': True, 'issues': e.issues, 'warnings': e.warnings, 'mapping': mapping,
+                                 'blueprint': getattr(e, 'blueprint', None)})  # the layout, to see where it went wrong
             except ValueError as e:  # a column that can't be found: picked in the Column mapping
                 log.warning("  tab %s: %s", tab, e)
                 previews.append({'sheet_name': tab, 'error': True, 'issues': [{'rows': '', 'col': '', 'text': str(e), 'detail': ''}],
@@ -3321,17 +3581,19 @@ def _distribution_page(mode):
 
         courier = None
         if previews and not any(p['error'] for p in previews):
-            combined = {}
+            combined, tab_of = {}, {}
             for tab in selected_tabs:
-                groups, _, _, _ = _read_tab(filepath, header_rows[tab], tab, _column_choices(request.form, tab, mode), mode,
-                                            selected_tabs.index(tab) + 1)
+                groups = tab_groups[tab]
                 combined.update({f"{tab} - {k}": v for k, v in groups.items()})
+                tab_of.update({f"{tab} - {k}": selected_tabs.index(tab) + 1 for k in groups})
                 if courier_mode:
                     _import_refs(groups, selected_tabs.index(tab) + 1)
-            # The Excel address as written; what the address book knows is offered in the row, never filled in by itself
+            # The Excel address as written; what the address book knows is offered in the row, never filled in by itself.
+            # Asked before the postcodes are filled, so a saved (verified) address is still offered for those rows
             edits = _consignment_edits(request.form)
             edits.pop('__offered__', None)
             book_options = _book_options(combined, edits)
+            edits, fill_notes = _postcode_fills(combined, edits, log)
             services = SERVICE_STORE.services()
             options = service_options(load_service_usage(SERVICE_USAGE_FILE, {x['code'] for x in services}), services)
             most_used = options[0]['code'] if options and options[0]['used'] else ''
@@ -3342,6 +3604,13 @@ def _distribution_page(mode):
                                                                          SPEC_STORE.resolver(), weights, _verified_place)
             if courier_mode:
                 _import_item_refs(cartons, combined)
+            elif horizontal_mode:  # each item card named as its packing label prints it ('145T2P1. Rebel Karrinyup')
+                serials = _label_serials(combined, tab_of, horizontal_mode)
+                for x in cartons:
+                    x['label_name'] = label_title(serials.get(x['pack_key']), x['store'])
+            for c in consignments:  # the postcode the official data filled in, or why it couldn't
+                c['filled'] = (edits.get(c['id']) or {}).get('filled', '') if c['edit_source'] == 'official' else ''
+                c['fill_note'] = fill_notes.get(c['id'], '') if c.get('no_address') else ''
             kept_apart = {sid for sid, e in edits.items() if isinstance(e, dict) and e.get('separate')}
             consignments = _receiver_groups(_check_against_book(consignments, edits, book_options), kept_apart)  # one receiver's next to each other
             # A store kept at its different addresses on purpose: the file's warning about its addresses goes too
@@ -3377,6 +3646,8 @@ def _distribution_page(mode):
                                                  or f"{c['original']['receiver']} (no address in the file)",
                                   'original_json': json.dumps({k: c['original'][k] for k in EDITABLE_FIELDS + ('authority_to_leave',)})}
                                  for c in consignments],
+                # Couriers' own areas in the State filter ('Flash-NSW': Greater Metro Sydney), by postcode
+                'regions': REGION_FILTERS,
                 'carton_count': len(cartons),
                 # "Collect from warehouse": the saved names and their colours, and the colours a new name can get, so
                 # the page shows a typed name's colour straight away (script.js section 30, collectors.assign)
@@ -3387,9 +3658,9 @@ def _distribution_page(mode):
                 'unverified': sum(c['book'] == 'unverified' for c in consignments),
                 'ref_mismatch': sum(c['ref']['level'] == 'mismatch' and not c['ref'].get('soft') for c in consignments),
                 'ref_loaded': address_reference.available(),
-                'missing': sum(c['book'] == 'missing' for c in consignments),
+                'missing': sum(c['book'] == 'missing' and not c.get('collect') for c in consignments),
                 'warnings': courier_warnings,
-                'review': _review(previews, cartons, courier_warnings),
+                'review': {**_review(previews, cartons, courier_warnings), 'collect': _collect_lines(collect_summary(consignments, combined))},
                 'fixed': {'reference': series, **fixed},
                 'edits_json': json.dumps(edits),
                 'book_option_rows': sum(1 for c in consignments if c['book_options']),
@@ -3403,17 +3674,18 @@ def _distribution_page(mode):
                 'code_dividers': request.form.get('code_dividers', '1') == '1',
             }
 
-        preview_cells = None
-        if not courier_mode and first_tab_groups:
+        preview_cells = {}  # each tab's first package group, for its own live preview under its own cell layout
+        if not courier_mode:
             try:
-                preview_cells = cell_preview(first_tab_groups)
+                preview_cells = {tab: cell_preview(groups) for tab, groups in tab_groups.items() if groups}
             except Exception:
                 log.exception("  live cell preview could not be built")
 
         signature = _signature_for(filepath) if horizontal_mode else None
         return show(tabs=all_tabs, filename=filename, user_inputs=user_inputs, previews=previews, courier=courier,
-                               file_note=file_note, cell_preview=preview_cells,
-                               signature_note=_signature_note(signature) if horizontal_mode else None)
+                               file_note=file_note, cell_previews=preview_cells,
+                               signature_note=_signature_note(signature) if horizontal_mode else None,
+                               shared_job_warnings=_shared_jobs(previews, log) if horizontal_mode else [])
 
     # Action: Generate Final PDF & Save to Project
     if 'generate' in request.form:
@@ -3450,11 +3722,13 @@ def _distribution_page(mode):
         close_if_open_elsewhere(filepath)
 
         project_dir = None
+        sheets_note = ''  # horizontal labels without Signature Links: why its Packing Sheet wasn't made, if it wasn't
         project_had = None  # into a Packing Sheets project: the files it had, so a failure takes back only this run's
         started = time.perf_counter()
         tab_of = {}  # pack key -> its tab's number among the selected tabs, for the Item Reference ('01T2QWXK Store')
         pack_notes = {}  # horizontal: (tab number, pack number) -> the warnings about that pack, for its audit page
         tab_notes = {}   # vertical: tab number -> its warnings, for the tab's audit page
+        blueprints = {}  # horizontal: tab -> its layout (read_horizontal's 'blueprint'), for its Packing Sheet
         try:
             # 1. Parse Data
             sheet_warnings = []
@@ -3462,9 +3736,10 @@ def _distribution_page(mode):
             for tab in selected_tabs:
                 progress.tick(selected_tabs.index(tab), len(selected_tabs), f"Reading tab {tab}")
                 header_row = int(user_inputs[tab]['header_row'])
-                pack_groups, _, _, tab_warnings = _read_tab(filepath, header_row, tab, _column_choices(request.form, tab, mode), mode,
-                                                            selected_tabs.index(tab) + 1)
+                pack_groups, _, found_tab, tab_warnings = _read_tab(filepath, header_row, tab, _column_choices(request.form, tab, mode),
+                                                                    mode, selected_tabs.index(tab) + 1)
                 if horizontal_mode:
+                    blueprints[tab] = (found_tab or {}).get('blueprint')
                     for g in pack_groups.values():
                         key = (g['tab_no'], g['pack_no'])
                         pack_notes.setdefault(key, [w for w in tab_warnings
@@ -3478,23 +3753,15 @@ def _distribution_page(mode):
                     combined_pack_groups[f"{tab} - {key}"] = val
                     tab_of[f"{tab} - {key}"] = selected_tabs.index(tab) + 1  # T1 = the first selected tab, to the right
 
-            # Each pack's serial in its tab, in the distribution file's order: '01T1', '02T1' ... '01T2'. It's printed
-            # before the store name on the packing label and starts the label's Open360 Item Reference
-            per_tab = Counter(tab_of.values())
-            seen = Counter()
-            serials = {}
-            for key in combined_pack_groups:
-                n = tab_of[key]
-                seen[n] += 1
-                serials[key] = f"{seen[n]:0{max(2, len(str(per_tab[n])))}d}T{n}"
-            if horizontal_mode:  # '03T1P2': the store's number in its tab, T + the tab, P + the pack
-                serials = {key: g['serial'] for key, g in combined_pack_groups.items()}
+            serials = _label_serials(combined_pack_groups, tab_of, horizontal_mode)
 
             # 2. Courier consignments, checked before anything is written or moved
             progress.stage("Checking the consignments and addresses", 15, 20)
             fixed = {k: request.form.get(k, '').strip() for k in ('who_pays', 'charge_account', 'service_code')}
             reference = request.form.get('reference', '').strip() or detect_series(combined_pack_groups)[0]
-            consignments, cartons, courier_warnings = build_consignments(combined_pack_groups, _consignment_edits(request.form),
+            # Postcodes the official data fills in by itself, as in the preview (the page sends them back already)
+            edits, _ = _postcode_fills(combined_pack_groups, _consignment_edits(request.form), log)
+            consignments, cartons, courier_warnings = build_consignments(combined_pack_groups, edits,
                                                                          fixed['service_code'], SPEC_STORE.resolver(),
                                                                          _carton_weights(request.form), _verified_place)
             if courier_mode:
@@ -3592,18 +3859,21 @@ def _distribution_page(mode):
                         tab_notes.setdefault(tab_of[key], []).append(issue)
                 report = _generation_report(reference, safe_project_name, shipment_reference, sheet_warnings, courier_warnings,
                                             all_cartons, cartons, consignments, by_number, fixed['service_code'], sender, csv_formats,
-                                            ref_issues)
+                                            ref_issues, _collect_lines(collect_summary(all_consignments, combined_pack_groups)))
                 progress.stage("Drawing the packing labels", 20, 90)
                 with app_log.step(log, f"  packing labels PDF {output_pdf_name}"):
+                    # Each tab's own item-box layout (its Customize Cell Layout), for every pack of that tab
+                    tab_layouts = _tab_layouts(request.form, selected_tabs)
+                    layouts = {k: tab_layouts[selected_tabs[n - 1]] for k, n in tab_of.items() if selected_tabs[n - 1] in tab_layouts}
                     if horizontal_mode:  # packing-sheet order: an audit page per pack, a divider per code
                         page_info = generate_horizontal_labels(combined_pack_groups, output_pdf, attribute_order, label_addresses,
                                                                report, serials, add_dividers=request.form.get('code_dividers') == '1',
                                                                group_by_code=request.form.get('label_grouping', 'code') != 'store',
-                                                               notes=pack_notes, on_progress=progress.tick)
+                                                               notes=pack_notes, on_progress=progress.tick, layouts=layouts)
                     else:
                         page_info = generate_packing_labels(combined_pack_groups, output_pdf, attribute_order, label_addresses, report,
                                                             serials, {k: (n, selected_tabs[n - 1]) for k, n in tab_of.items()},
-                                                            tab_notes=tab_notes, on_progress=progress.tick)
+                                                            tab_notes=tab_notes, on_progress=progress.tick, layouts=layouts)
                 log.info("    %d page(s), %d report page(s)", len(fitz.open(output_pdf)), page_info.get('report_pages', 0))
 
                 # 6. The courier CSVs chosen (TIG Open360's bulk upload and / or OpenFreight's), and the label map used to
@@ -3656,6 +3926,12 @@ def _distribution_page(mode):
                                  'report_pages': page_info.get('report_pages', 0)})
                 log.info("  label map %s", map_name)
                 output_files = [output_pdf_name] + csv_files
+                if horizontal_mode and not signature_used and not into:
+                    # Labels made without a Signature Links file: Packing Sheets makes this file's Packing Sheet and
+                    # Signature Links too, into this project, whatever the label order chosen (a Packing Sheets
+                    # project, or a Signature Links file sent with the file, has them already)
+                    made, sheets_note = _sheets_for_labels(project_dir, new_filepath, filename, selected_tabs, blueprints, log)
+                    output_files += made
             used_copy = None
             if into:
                 # It worked: a new label map starts a new stitching session, and the copy of the Final file the labels
@@ -3688,11 +3964,14 @@ def _distribution_page(mode):
             if horizontal_mode and os.path.exists(_signature_path(filepath)):
                 os.remove(_signature_path(filepath))
             log.info("Generate done in %.2fs: %s", time.perf_counter() - started, final_folder_name)
-            left_out = [x for x in all_cartons if x not in cartons]
+            left_out = [x for x in all_cartons if x not in cartons and not x.get('collect')]  # collected: by design
             summary = {'items': len(cartons), 'consignments': len(consignments), 'left_out': [
                 f"{x['item_reference']} ({x['packing_spec']}) - {x['store']}" for x in left_out]} if courier_mode else None
+            # Job numbers in more than one pack (horizontal files): warned about on the Blueprint Previews, and again here
+            shared = _shared_jobs([{'sheet_name': t, 'blueprint': blueprints.get(t)} for t in selected_tabs], log) \
+                if horizontal_mode else []
             return show(generation_complete=True, project_folder=final_folder_name, generated_files=output_files,
-                        summary=summary)
+                        summary=summary, sheets_note=sheets_note, shared_job_warnings=shared)
 
         except Exception as e:
             log.exception("Generate FAILED after %.2fs (project folder undone)", time.perf_counter() - started)
