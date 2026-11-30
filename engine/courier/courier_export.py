@@ -316,6 +316,15 @@ def parse_address_text(raw, names=True):
             parts[-1] = _tidy(rest)
             if not parts[-1]:
                 parts.pop()
+    # The postcode before the state ('Wiley Park, 2195, NSW, Australia', as some portals export it): a part of its
+    # own, or after a suburb with no number in it, so a 'PO Box 1234' or a street number isn't taken for one
+    if parts and state and not postcode:
+        m = re.fullmatch(r'([^\d]*?)[\s,]*\b(\d{4})', parts[-1])
+        if m and 'box' not in m.group(1).lower().split():
+            postcode = m.group(2)
+            parts[-1] = _tidy(m.group(1))
+            if not parts[-1]:
+                parts.pop()
     # Suburb: what's left of the last part, unless it's the street itself (a country written after it counts too:
     # 'Billboard Solutions, 3F Miro Place, Albany NZ' has Albany as its suburb)
     if parts and (postcode or state or country):
@@ -454,8 +463,9 @@ def resolve_destination(group):
     store = '' if from_address else _tidy(group.get('store_name'))
     given = _tidy(group.get('receiver_name'))  # a Receiver Name column
     # An installer pack (Install = Y) with no Receiver Name goes to whoever its address cell names first
-    # ('M. Hazelton, 34 Robinson St North…', 'Aurora Signs, 1/39 Grimwade St…'), not the store. Install N or blank:
-    # the store, as always
+    # ('M. Hazelton, 34 Robinson St North…', 'Aurora Signs, 1/39 Grimwade St…'), else its Attn person, never the
+    # store: one installer takes several stores' packs, and they're one consignment only under one receiver. Install
+    # N or blank: the store, as always
     installer = bool(group.get('install')) and not given
     p = parse_address_text("\n".join(t for t in texts if t), names=not (store or given) or installer)
 
@@ -464,13 +474,17 @@ def resolve_destination(group):
     person = next((n for n in people if n != company), '')
     if p['head'] and not company and len(people) > 1:
         company = people[1]
+    attn = attn_text(group.get('contact')) or p['attn']
     # Who the courier delivers to: the Receiver Name column, else a name in the address cell, else the store
-    receiver = given or company or person or store
-    if installer and receiver == store and collect_note(raw):
-        # 'Kyle collect from warehouse': the installer is Kyle, collecting ('Installer: Kyle to collect')
-        receiver = collect_receiver(raw)
+    receiver = given or company or person
+    if installer and not receiver:
+        # 'Kyle collect from warehouse': the installer is Kyle, collecting ('Installer: Kyle to collect'). With no
+        # name or Attn at all it stays blank, for the preview to ask for (the courier needs one)
+        receiver = collect_receiver(raw) if collect_note(raw) else attn
+    receiver = receiver or ('' if installer else store)
     others = [n for n in (company, person) if n and _norm(n) != _norm(receiver)]
-    contact = ", ".join(x for x in ((others[-1] if others and (company or given) else ''), attn_text(group.get('contact')) or p['attn']) if x)
+    contact = ", ".join(x for x in ((others[-1] if others and (company or given) else ''),
+                                    attn if _norm(attn) != _norm(receiver) else '') if x)
 
     line1, line2 = _split_lines(p['street'])
     # As always: what the address cell spells out wins over the Suburb / State / Postcode columns
@@ -557,17 +571,23 @@ def pack_destination(group):
     consignment, so its address can be filled in from the address book or typed in the preview. The id is the
     Excel address, or 'name:' + the receiver when there's no postcode, so it's the same on every refresh."""
     dest = resolve_destination(group)
-    store = _tidy(group.get('receiver_name')) or _tidy(group.get('store_name'))  # the receiver, else the store
+    given, store = _tidy(group.get('receiver_name')), _tidy(group.get('store_name'))
+    installer = bool(group.get('install')) and not given
     if dest is None:
-        if not store:
+        if not (given or store):
             return None
-        dest = {'receiver': store, 'contact': attn_text(group.get('contact')), 'line1': '', 'line2': '', 'suburb': '', 'state': '', 'postcode': '',
+        receiver = '' if installer else given or store  # an installer is never the store (resolve_destination)
+        dest = {'receiver': receiver, 'contact': attn_text(group.get('contact')), 'line1': '', 'line2': '', 'suburb': '', 'state': '', 'postcode': '',
                 'country': 'AU', 'authority_to_leave': False, 'raw': ''}
     if dest['postcode']:
         return _address_key(one_line(dest)), dest
-    if not dest['receiver']:
-        return None
-    return f"name:{_norm(dest['receiver'])}|{_address_key(one_line(dest))}", dest
+    if dest['receiver']:
+        return f"name:{_norm(dest['receiver'])}|{_address_key(one_line(dest))}", dest
+    if installer and store:
+        # An installer with no name and no postcode yet: one consignment per store until they're filled in in the
+        # preview (the same installer address typed in for each then makes them one)
+        return f"installer:{_norm(store)}|{_address_key(one_line(dest))}", dest
+    return None
 
 
 def source_destinations(pack_groups):
@@ -681,10 +701,13 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
             x['collect'] = c['collect']
     if skipped:
         warnings.append(f"No store / receiver name and no address, left out of the courier CSV: {'; '.join(skipped)}")
+    def who(c):  # an installer with no name yet: by the store its packs are for
+        return c['destination']['receiver'] or f"installer for {c['cartons'][0]['store']}"
+    # Collected ones are counted by collect_summary (preview, job report, stitch report), never as "No address"
     missing = [c for c in cons if c['no_address'] and not c['collect']]
     if missing:
         warnings.append(f"No address for {len(missing)} consignment{'s' if len(missing) != 1 else ''} "
-                        f"({', '.join(f'#{c['number']} {c['destination']['receiver']}' for c in missing)}): pick a saved address "
+                        f"({', '.join(f'#{c['number']} {who(c)}' for c in missing)}): pick a saved address "
                         f"or type one in with ✏️. Without one they're left out of the courier CSV.")
     if unsized:
         warnings.append(f"No size saved for packing spec {', '.join(sorted(set(unsized)))}: add it on the Packing Specs page "
@@ -694,7 +717,7 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
                         f"FP120170). Dimensions are left blank.")
     nameless = [c for c in cons if not c['destination']['receiver']]
     if nameless:
-        warnings.append(f"No receiver name for {', '.join(f'#{c['number']} {one_line(c['destination'])}' for c in nameless)}: "
+        warnings.append(f"No receiver name for {', '.join(f'#{c['number']} {one_line(c['destination']) or who(c)}' for c in nameless)}: "
                         f"add it with ✏️ (the courier needs one).")
     for c in cons:
         d = c['destination']

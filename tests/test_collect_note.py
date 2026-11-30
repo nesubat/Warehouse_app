@@ -86,18 +86,56 @@ def test_collected_packs_are_counted_on_their_own_not_as_no_address():
 
 def test_an_installer_pack_goes_to_the_installer_named_in_the_address():
     """Install = Y and no Receiver Name: the name at the start of the address cell is the receiver (out of Address
-    Line 1); Install N or blank keeps the store, as before; a Receiver Name column always wins."""
+    Line 1), else its Attn person, never the store: with no name at all it's blank, for the preview to ask. Install N
+    or blank keeps the store, as before; a Receiver Name column always wins."""
     from engine.courier.courier_export import resolve_destination
     who = lambda a, install, **g: (lambda d: (d['receiver'], d['line1']))(  # noqa: E731
         resolve_destination({'address_1': a, 'store_name': 'MACQUARIE ST #1177', 'install': install, **g}))
     assert who('M. Hazelton, 34 Robinson St North, Wiley Park NSW', True) == ('M. Hazelton', '34 Robinson St North')
     assert who('Aurora Signs, 1/39 Grimwade St, Mitchell ACT', True) == ('Aurora Signs', '1/39 Grimwade St')
     assert who('M. Hazelton, 34 Robinson St North, Wiley Park NSW', False) == ('MACQUARIE ST #1177', 'M. Hazelton')
-    assert who('12 Main St, Richmond VIC 3121', True) == ('MACQUARIE ST #1177', '12 Main St')  # no name: the store
+    assert who('12 Main St, Richmond VIC 3121', True) == ('', '12 Main St')  # no name: asked for, not the store
+    assert who('12 Main St, Richmond VIC 3121', True, contact='Attn: Mike Hazelton')[0] == 'Mike Hazelton'
+    d = resolve_destination({'address_1': 'Attention: Mike Hazelton\n34 Robinson Street North\nWiley Park, 2195, NSW, Australia',
+                             'store_name': 'Better Eyes / Optical Outlet Direct', 'install': True})
+    assert (d['receiver'], d['contact'], d['line1'], d['suburb'], d['state'], d['postcode']) == \
+           ('Mike Hazelton', '', '34 Robinson Street North', 'WILEY PARK', 'NSW', '2195')
     assert who('M. Hazelton, 34 Robinson St North, Wiley Park NSW', True, receiver_name='Wilson Storage')[0] == 'Wilson Storage'
     # Collected by the installer: 'Installer: Kyle to collect' on the label
     assert who('Kyle collect from warehouse', True)[0] == 'Kyle to collect'
     assert who('Kyle collect from warehouse', False)[0] == 'MACQUARIE ST #1177'
+
+
+def test_one_installers_packs_for_several_stores_are_one_consignment():
+    """Install = Y: the stores' packs going to the same installer address are one consignment under the installer's
+    name (the Attn in the address cell), while their item references still name each store. An installer with no
+    name anywhere is asked for, per store, never sent under the store's name. Install N keeps the store."""
+    from engine.courier.courier_export import build_consignments
+    hazelton = 'Attention: Mike Hazelton\n34 Robinson Street North\nWiley Park, 2195, NSW, Australia'
+    groups = {f'P{n}': {**_group(store, 'OB600100100', 1), 'address_1': address, 'install': install}
+              for n, (store, address, install) in enumerate([
+                  ('Better Eyes', hazelton, True), ('Eyecare Network Moorebank', hazelton, True),
+                  ('Eye Mechanics', hazelton, True), ('Eyes On Lane Cove', '27 Sirius Rd, Lane Cove NSW 2066', True),
+                  ('Optika', '9 King St, Newtown NSW 2042', False)])}
+    cons, cartons, warnings = build_consignments(groups)
+    by_receiver = {c['destination']['receiver']: c for c in cons}
+    assert set(by_receiver) == {'Mike Hazelton', '', 'Optika'}
+    mike = by_receiver['Mike Hazelton']
+    assert [x['store'] for x in mike['cartons']] == ['Better Eyes', 'Eyecare Network Moorebank', 'Eye Mechanics']
+    assert [x['item_reference'] for x in mike['cartons']] == ['Label 1 - Better Eyes', 'Label 1 - Eyecare Network Moorebank',
+                                                             'Label 1 - Eye Mechanics']
+    assert (mike['destination']['suburb'], mike['destination']['postcode'], mike['no_address']) == ('WILEY PARK', '2195', False)
+    assert next(w for w in warnings if w.startswith("No receiver name for")).count('#') == 1  # Lane Cove's installer
+
+
+def test_a_postcode_written_before_the_state_is_read():
+    from engine.courier.courier_export import parse_address_text
+    p = parse_address_text('1-3 Second Avenue\nUnanderra, 2526, NSW, Australia')
+    assert (p['street'], p['suburb'], p['state'], p['postcode']) == ('1-3 Second Avenue', 'Unanderra', 'NSW', '2526')
+    p = parse_address_text('34 Robinson St\nWiley Park 2195, NSW')
+    assert (p['street'], p['suburb'], p['postcode']) == ('34 Robinson St', 'Wiley Park', '2195')
+    p = parse_address_text('PO Box 1234, NSW')  # a box number isn't a postcode
+    assert p['postcode'] == '' and p['street'] == 'PO Box 1234'
 
 
 def test_a_spec_with_a_zero_typed_twice_gets_a_hint_not_a_size():
