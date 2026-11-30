@@ -670,16 +670,38 @@ def _street_key(db, text):
     return [types.get(w, w) for w in _key(text).split()]
 
 
+# A job checks the same suburbs again and again (a preview checks every consignment; 85 consignments in 30 suburbs):
+# each suburb's streets, read and written out (_street_key) once, and its typo index once, instead of per address.
+# Keyed by the data's version (data_version: the files' dates), not the connection: every request thread has its
+# own connection, and they all share these; an update to the data simply stops matching the old entries.
+_STREETS_CACHE = {}  # (version, locality id) -> [(street id, name, key)]
+_NAMES_CACHE = {}  # (version, locality ids) -> {first word, or name without its type as one word: [street names]}
+_CLOSE_CACHE = {}  # (version, locality ids, word) -> close names
+_CACHE_MAX = 20000
+
+
+def _cached(cache, key, make):
+    if key not in cache:
+        if len(cache) > _CACHE_MAX:
+            cache.clear()
+        cache[key] = make()
+    return cache[key]
+
+
+def _locality_streets(db, locality_id, version):
+    return _cached(_STREETS_CACHE, (version, locality_id), lambda: [
+        (sid, name, " ".join(_street_key(db, key)))
+        for sid, name, key in db.execute("SELECT id, name, key FROM street WHERE locality = ?", (locality_id,))])
+
+
 def _find_street(db, locality_ids, lines, number=None):
     """The street of these localities named in the address lines: (street id, street name, locality name, closest
     names). Several localities can have a street of that name (Queen Street in many Auckland suburbs): the one where
     the number exists wins."""
     if not locality_ids:
         return None, None, None, []
-    streets = []
-    for i in locality_ids:
-        streets += [(sid, name, " ".join(_street_key(db, key)), i)
-                    for sid, name, key in db.execute("SELECT id, name, key FROM street WHERE locality = ?", (i,))]
+    version = data_version()
+    streets = [(sid, name, key, i) for i in locality_ids for sid, name, key in _locality_streets(db, i, version)]
     best, found = 0, []
     for line in lines:
         for segment in re.split(r'[,;/]|\bcnr\b|\bcorner\b', line or '', flags=re.I):
@@ -710,14 +732,22 @@ def _find_street(db, locality_ids, lines, number=None):
             words += [w for i, w in enumerate(found) if not (i == len(found) - 1 and w in types)]
     # Every street by its first word ('RICKETTS' -> RICKETTS ROAD), and by its name without the type as one word
     # ('GLENHUNTLY' -> GLEN HUNTLY ROAD, for 'Glenhuntley')
-    names = {}
-    for _, name, key, _ in streets:
-        if key:
-            parts = key.split()
-            names.setdefault(parts[0], []).append(name)
-            if len(parts) > 2:
-                names.setdefault("".join(parts[:-1]), []).append(name)
-    close = {n for w in words for m in difflib.get_close_matches(w, list(names), n=2, cutoff=0.8) for n in names[m]}
+    ids = tuple(locality_ids)
+
+    def index():
+        names = {}
+        for _, name, key, _ in streets:
+            if key:
+                parts = key.split()
+                names.setdefault(parts[0], []).append(name)
+                if len(parts) > 2:
+                    names.setdefault("".join(parts[:-1]), []).append(name)
+        return names
+    names = _cached(_NAMES_CACHE, (version, ids), index)
+    keys = list(names)
+    close = {n for w in words
+             for m in _cached(_CLOSE_CACHE, (version, ids, w), lambda w=w: difflib.get_close_matches(w, keys, n=2, cutoff=0.8))
+             for n in names[m]}
     # Likeliest first: the whole name closest to what's written
     typed = " ".join(words)
     ranked = sorted(close, key=lambda n: -difflib.SequenceMatcher(None, typed, " ".join(_street_key(db, n))).ratio())

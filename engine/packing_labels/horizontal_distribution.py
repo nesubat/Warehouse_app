@@ -450,7 +450,10 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
         warnings.append(_issue('', f"{', '.join(no_image)} · row {attr_rows['thumbnail']}", "No artwork image"))
 
     # 7. Each pack's codes per store: from its code column, else Signature Links, else worked out as Packing Sheets does
-    raw = [[ws.cell(row=r, column=x).value for x in range(1, ws.max_column + 1)] for r in range(1, ws.max_row + 1)]
+    # The whole sheet's values in one pass (raw[r - 1][c - 1]). ws.max_column is worked out again from every cell
+    # each time it's asked, so it's asked once: asked per row it took 17 s on a 900-row sheet
+    width, height = ws.max_column, ws.max_row
+    raw = [list(row) for row in ws.iter_rows(min_row=1, max_row=height, max_col=width, values_only=True)]
     sig_rows = list(range(pack_row + 1, last_row + 1))  # the rows Packing Sheets coded
     store_key = {r: _norm(clean_store_name(val(r, store_col))) for r in store_rows}
     code_problems, code_warnings = [], []

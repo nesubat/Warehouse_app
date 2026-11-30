@@ -306,10 +306,13 @@ CSV_FORMATS = {'open360': 'Open360', 'openfreight': 'OpenFreight'}
 # A page shown after a form is sent (an upload, a preview, a result) is kept in data/page_views and the browser is
 # sent to a plain address for it (?view=<id>), so refreshing shows it again instead of sending the form again.
 # Leaving a page with an upload not yet used asks for it to be deleted (discard-on-leave), but only after
-# DISCARD_GRACE seconds: a refresh comes straight back to the page, which keeps the upload.
+# DISCARD_GRACE seconds, and coming back to the page (a refresh, Back, the kept ?view= address) keeps it.
+# A working day, not minutes: fixing addresses means going to the Address Book or Packing Specs (the nav links leave
+# the page) and coming back to Generate, which took longer than the 2 minutes this used to be, and the file was gone.
+# Uploads left for good are still removed: here after the grace, and by the startup cleanup after a day.
 VIEW_FOLDER = os.path.join(BASE_DIR, 'data', 'page_views')
 VIEW_DAYS = 2
-DISCARD_GRACE = 120
+DISCARD_GRACE = 8 * 60 * 60
 PENDING_DISCARD = {}  # path -> threading.Timer that deletes it
 
 
