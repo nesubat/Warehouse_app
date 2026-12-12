@@ -270,24 +270,28 @@ def _task_status():
 
 
 def _pids_on_port(port):
-    """The processes listening on the port (Windows netstat; a listening socket's foreign address ends in :0)."""
-    out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, creationflags=NO_WINDOW).stdout
-    pids = set()
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 5 and parts[1].endswith(f":{port}") and parts[2].endswith(":0") and parts[4].isdigit():
-            pids.add(int(parts[4]))
-    return sorted(pids - {0})
+    """The processes serving the port: netstat's, else Get-NetTCPConnection's, else this folder's app.py processes
+    (engine/core/app_process.py: netstat now and then leaves the app's listening socket out, and a restart then
+    stopped nothing). Never this process itself."""
+    if str(BASE_DIR) not in sys.path:
+        sys.path.insert(0, str(BASE_DIR))
+    from engine.core.app_process import serving_pids
+    return serving_pids(port, BASE_DIR, exclude={os.getpid()})
 
 
 def _stop_app():
-    """Stops whatever is serving on the app's port and waits for it to be free. Returns whether it did."""
-    for pid in _pids_on_port(PORT):
-        subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(40):
-        if not _is_serving():
-            break
-        time.sleep(0.25)
+    """Stops whatever is serving on the app's port and waits for it to be free. Returns whether it did. Looked up a
+    second time if the port still answers: a copy found only by the later ways (_pids_on_port) is stopped too."""
+    for attempt in range(2):
+        for pid in _pids_on_port(PORT):
+            subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(40):
+            if not _is_serving():
+                break
+            time.sleep(0.25)
+        else:
+            continue
+        break
     else:
         return False
     for _ in range(40):  # let the task's `run` notice and end, or /Run is ignored (IgnoreNew)

@@ -1325,9 +1325,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Pallets (section 32): Group as pallet / Ungroup put 'pallet' in each consignment's edit
     attachPallets({
-        on: (id) => !!(edits[id] && edits[id].pallet),
-        set(id, on) {
-            if (on) editOf(id).pallet = true; else if (edits[id]) delete edits[id].pallet;
+        token: (id) => (edits[id] && edits[id].pallet) || null,
+        set(id, token) {
+            if (token) editOf(id).pallet = token; else if (edits[id]) delete edits[id].pallet;
             tidy(id);
         },
     });
@@ -4719,80 +4719,132 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 
 // =========================================
-// 32. PALLETS (packing labels preview): packs at one address for different people, on one pallet
+// 32. PALLETS (packing labels preview): any consignments on one pallet
 // =========================================
-// The server finds each set (courier_export.mark_pallets), leaves a grouped one out of the courier CSV and draws its
-// labels. Here: Group as pallet / Ungroup, which consignments of a set go on it, and the pallets numbered as Generate
-// numbers them (by their lowest consignment number), each in its colour of collectors.PALLET_PALETTE, so the colour
-// seen here is the colour printed. A consignment collected from the warehouse is never on a pallet.
-function attachPallets({ on, set }) {
+// Every row has a Pallet switch. On, a picker beside it says which pallet it's on: another pallet moves it there, New
+// pallet starts one. The rows on one pallet share a token in their edits ('pallet': the id of the row that started it;
+// courier_export.pallet_token), so a pallet can hold any rows, at any address (a note says so when they differ).
+// Several people at one address are kept together under a banner suggesting a pallet: Combine all / Split all. The
+// server leaves pallets out of the courier CSV and draws their labels; here they're numbered as Generate numbers them
+// (by their lowest consignment number), each in its colour of collectors.PALLET_PALETTE, so the colour seen is the one
+// printed. A consignment collected from the warehouse is never on a pallet.
+function attachPallets({ token, set }) {
+    const rows = [...document.querySelectorAll('.pl-con-row')].filter((r) => r.querySelector('.pl-pallet-switch'));
+    if (!rows.length) return;
     const bars = [...document.querySelectorAll('.pl-pallet-row')];
-    if (!bars.length) return;
     let palette = [];
     try { palette = JSON.parse(document.getElementById('pl-pallet-palette').dataset.palette) || []; } catch (e) { palette = []; }
-    const rowsOf = (bar) => [...document.querySelectorAll('.pl-con-row')].filter((r) => r.dataset.palletSet === bar.dataset.set);
     const collected = (row) => { const box = row.querySelector('.pl-collect-check'); return !!(box && box.checked); };
-    const onPallet = (row) => on(row.dataset.id) && !collected(row);
+    const tokenOf = (row) => (collected(row) ? null : token(row.dataset.id));
     const number = (row) => parseInt(row.dataset.number, 10) || 0;
-    bars.forEach((bar) => { bar.dataset.title = bar.querySelector('.pl-pallet-name').textContent.trim(); });
+    // Boxes, not packs: a '2 x' pack is two (its consignment's packages)
+    const boxes = (list) => list.reduce((n, r) => n + (parseInt(r.dataset.boxes, 10) || 0), 0);
+    const setRows = (bar) => rows.filter((r) => r.dataset.palletSet === bar.dataset.set);
+    let fresh = 0;
+    const newToken = (row) => `${row.dataset.id}#${Date.now().toString(36)}${(fresh += 1)}`;
+    bars.forEach((bar) => {
+        bar.dataset.title = bar.querySelector('.pl-pallet-name').textContent.trim();
+        bar.dataset.count = bar.querySelector('.pl-pallet-count').textContent.trim();
+    });
+
+    // The pallets as they stand: [{token, n, name, colour, rows, mixed}], numbered by lowest consignment number
+    function pallets() {
+        const byToken = new Map();
+        rows.forEach((row) => {
+            const t = tokenOf(row);
+            if (t) { if (!byToken.has(t)) byToken.set(t, []); byToken.get(t).push(row); }
+        });
+        return [...byToken.entries()]
+            .sort((a, b) => Math.min(...a[1].map(number)) - Math.min(...b[1].map(number)))
+            .map(([t, list], i) => ({
+                token: t, n: i + 1, name: `PALLET ${i + 1}`, rows: list,
+                colour: palette.length ? palette[i % palette.length] : null,
+                mixed: new Set(list.map((r) => r.dataset.place)).size > 1,
+            }));
+    }
 
     function paint() {
-        const grouped = bars.filter((bar) => rowsOf(bar).some(onPallet))
-            .sort((a, b) => Math.min(...rowsOf(a).filter(onPallet).map(number)) - Math.min(...rowsOf(b).filter(onPallet).map(number)));
+        const all = pallets();
+        const of = new Map(all.flatMap((p) => p.rows.map((r) => [r, p])));
+        const paintOn = (el, colour) => {
+            el.style.setProperty('--pallet-fill', colour ? colour.fill : '');
+            el.style.setProperty('--pallet-ink', colour ? colour.ink : '');
+        };
+        rows.forEach((row) => {
+            const p = of.get(row);
+            row.classList.toggle('pl-on-pallet', !!p);
+            paintOn(row, p && p.colour);
+            const sw = row.querySelector('.pl-pallet-switch');
+            sw.setAttribute('aria-pressed', String(!!p));
+            sw.disabled = collected(row);
+            sw.title = collected(row) ? 'Collected from the warehouse: not on a pallet'
+                : p ? `On ${p.name}: click to send this consignment on its own` : 'Put this consignment on a pallet';
+            const tag = row.querySelector('.pl-tag-pallet');
+            tag.hidden = !p;
+            tag.textContent = p ? p.name : '';
+            row.querySelector('.pl-pallet-mixed').hidden = !(p && p.mixed);
+            // The picker: every pallet (with who's on it), and New pallet
+            const pick = row.querySelector('.pl-pallet-pick');
+            pick.hidden = !p;
+            pick.replaceChildren();
+            if (p) {
+                all.forEach((q) => {
+                    const first = q.rows[0].dataset.name || `#${number(q.rows[0])}`;
+                    const others = q.rows.length - 1;
+                    const o = new Option(`${q.name} (${first}${others ? ` +${others}` : ''})`, q.token, false, q === p);
+                    pick.add(o);
+                });
+                pick.add(new Option('New pallet', '__new'));
+            }
+        });
         bars.forEach((bar) => {
-            const n = grouped.indexOf(bar) + 1;  // 0: not grouped
-            const colour = n && palette.length ? palette[(n - 1) % palette.length] : null;
-            const name = n ? `PALLET ${n}` : '';
-            const paintOn = (el) => {
-                el.style.setProperty('--pallet-fill', colour ? colour.fill : '');
-                el.style.setProperty('--pallet-ink', colour ? colour.ink : '');
-            };
-            bar.classList.toggle('pl-pallet-on', !!n);
-            paintOn(bar);
-            bar.querySelector('.pl-pallet-name').textContent = n ? name : bar.dataset.title;
-            bar.querySelector('.pl-pallet-group').hidden = !!n;
-            bar.querySelector('.pl-pallet-ungroup').hidden = !n;
-            bar.querySelector('.pl-pallet-note').hidden = !n;
-            bar.querySelector('.pl-pallet-note-name').textContent = name;
-            rowsOf(bar).forEach((row) => {
-                const here = !!n && onPallet(row);
-                row.classList.toggle('pl-on-pallet', here);
-                paintOn(row);
-                const tag = row.querySelector('.pl-tag-pallet');
-                if (tag) { tag.hidden = !here; tag.textContent = here ? name : ''; }
-                const box = bar.querySelector(`.pl-pallet-member[value="${CSS.escape(row.dataset.id)}"]`);
-                if (box) {
-                    box.disabled = collected(row);
-                    if (n) box.checked = here;
-                }
-            });
+            const list = setRows(bar);
+            const onIt = list.filter((r) => of.has(r));
+            const names = [...new Set(onIt.map((r) => of.get(r)))];
+            const one = names.length === 1 ? names[0] : null;
+            bar.classList.toggle('pl-pallet-on', !!names.length);
+            paintOn(bar, one && one.colour);
+            bar.querySelector('.pl-pallet-name').textContent = names.length ? names.map((p) => p.name).join(' + ') : bar.dataset.title;
+            bar.querySelector('.pl-pallet-count').textContent = names.length
+                ? `· ${boxes(onIt)} box${boxes(onIt) === 1 ? '' : 'es'} · ${onIt.length} of ${list.length} people on a pallet` : bar.dataset.count;
+            bar.querySelector('.pl-pallet-ask').hidden = !!names.length;
+            bar.querySelector('.pl-pallet-note').hidden = !names.length;
+            bar.querySelector('.pl-pallet-note-name').textContent = names.map((p) => p.name).join(' + ');
+            bar.querySelector('.pl-pallet-group').hidden = !!one && list.every((r) => of.get(r) === one || collected(r));
+            bar.querySelector('.pl-pallet-ungroup').hidden = !names.length;
         });
     }
 
+    rows.forEach((row) => {
+        row.querySelector('.pl-pallet-switch').addEventListener('click', () => {
+            if (tokenOf(row)) {
+                set(row.dataset.id, null);
+            } else {
+                // Joins its address's pallet when one of its people is on one; else a pallet of its own
+                const sibling = row.dataset.palletSet && rows.find((r) => r !== row && r.dataset.palletSet === row.dataset.palletSet && tokenOf(r));
+                set(row.dataset.id, sibling ? tokenOf(sibling) : newToken(row));
+            }
+            paint();
+        });
+        row.querySelector('.pl-pallet-pick').addEventListener('change', (e) => {
+            set(row.dataset.id, e.target.value === '__new' ? newToken(row) : e.target.value);
+            paint();
+        });
+        // Ticking Collect from warehouse takes a consignment off its pallet (collection wins)
+        const box = row.querySelector('.pl-collect-check');
+        if (box) box.addEventListener('change', paint);
+    });
     bars.forEach((bar) => {
-        const members = () => {
-            const boxes = [...bar.querySelectorAll('.pl-pallet-member')];
-            const ticked = new Set(boxes.filter((b) => b.checked).map((b) => b.value));
-            return rowsOf(bar).filter((row) => !boxes.length || ticked.has(row.dataset.id));
-        };
         bar.querySelector('.pl-pallet-group').addEventListener('click', () => {
-            members().filter((row) => !collected(row)).forEach((row) => set(row.dataset.id, true));
+            const list = setRows(bar).filter((r) => !collected(r));
+            const on = list.find((r) => tokenOf(r));
+            const t = on ? tokenOf(on) : newToken(list[0]);
+            list.forEach((r) => set(r.dataset.id, t));
             paint();
         });
         bar.querySelector('.pl-pallet-ungroup').addEventListener('click', () => {
-            rowsOf(bar).forEach((row) => set(row.dataset.id, false));
+            setRows(bar).forEach((r) => set(r.dataset.id, null));
             paint();
-        });
-        // Grouped: a tick takes a consignment on or off the pallet straight away; before that it only picks them
-        bar.querySelectorAll('.pl-pallet-member').forEach((box) => box.addEventListener('change', () => {
-            if (!bar.classList.contains('pl-pallet-on')) return;
-            set(box.value, box.checked);
-            paint();
-        }));
-        // Ticking Collect from warehouse takes a consignment off its pallet (collection wins)
-        rowsOf(bar).forEach((row) => {
-            const box = row.querySelector('.pl-collect-check');
-            if (box) box.addEventListener('change', paint);
         });
     });
     paint();

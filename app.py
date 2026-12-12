@@ -635,10 +635,12 @@ def _generation_report(job, project, shipment_reference, courier_warnings,
         {'title': "Collected, not sent - no courier label by design", 'level': 'info',
          'items': [line['text'] + (f" ({line['detail']})" if line['detail'] else '') for line in collect]},
         {'title': "Pallets - no courier CSV entry by design, book each pallet separately", 'level': 'info',
-         'items': [f"{p['name']} ({p['where']}): {p['labels']} pack{'s' if p['labels'] != 1 else ''} - "
-                   + ", ".join(f"{q['receiver']}{' (Attn ' + q['contact'] + ')' if q['contact'] else ''} x{q['labels']}"
+         'items': [f"{p['name']} ({p['where']}): {p['boxes']} box{'es' if p['boxes'] != 1 else ''} - "
+                   + ", ".join(f"{q['receiver']}{' (Attn ' + q['contact'] + ')' if q['contact'] else ''} x{q['boxes']}"
                                for q in p['people'])
-                   + (f" - rows {_row_ranges(p['rows'])}" if p['rows'] else '') for p in pallets]},
+                   + (f" - rows {_row_ranges(p['rows'])}" if p['rows'] else '')
+                   + (f" - DIFFERENT ADDRESSES on this pallet, check where it goes: {' / '.join(p['addresses'])}"
+                      if p.get('mixed') else '') for p in pallets]},
     ]
     facts = [("Packing labels", len(all_cartons)), ("Courier labels to come", len(cartons)), ("Consignments", len(consignments)),
              ("Installer packs", len(installers)),
@@ -650,8 +652,8 @@ def _generation_report(job, project, shipment_reference, courier_warnings,
     for line in collect:  # 'Kyle to collect: 6 labels'
         who, count = line['text'].rsplit(': ', 1)
         facts.insert(2, (who, count.split()[0]))
-    for p in reversed(pallets):  # 'PALLET 1: 5 packs'
-        facts.insert(2, (p['name'].title(), f"{p['labels']} pack{'s' if p['labels'] != 1 else ''}"))
+    for p in reversed(pallets):  # 'Pallet 1: 6 boxes'
+        facts.insert(2, (p['name'].title(), f"{p['boxes']} box{'es' if p['boxes'] != 1 else ''}"))
     if left_out:
         facts.insert(2, ("Not in courier CSV", len(left_out), 'bad'))
     return {'title': "Packing Labels Only", 'job': job, 'project': project,
@@ -2150,6 +2152,29 @@ def _postcode_fills(pack_groups, edits, log=None):
     return out, notes
 
 
+def _pallet_order(consignments):
+    """Each address's people (a pallet set, courier_export.mark_pallets) next to each other under their banner, where
+    the first of them was. Left where they are when one of them is in a same-receiver group (_receiver_groups keeps
+    those together instead)."""
+    sets = {}
+    for c in consignments:
+        if c.get('pallet_set'):
+            sets.setdefault(c['pallet_set']['id'], []).append(c)
+    for members in sets.values():
+        members.sort(key=lambda m: m['number'])
+    ordered, placed = [], set()
+    for c in consignments:
+        if c['number'] in placed:
+            continue
+        members = sets.get((c.get('pallet_set') or {}).get('id'), [c])
+        if any(m.get('group') for m in members):
+            members = [c]
+        for m in members:
+            ordered.append(m)
+            placed.add(m['number'])
+    return ordered
+
+
 def _receiver_groups(consignments, separate=()):
     """Consignments for the same receiver (a store, or an installer) at different addresses, put next to each other
     so they can be merged into one in the preview. Names count as the same when they're equal ignoring capitals,
@@ -3580,11 +3605,19 @@ def _distribution_page(mode):
                 serials = _label_serials(combined, tab_of, horizontal_mode)
                 for x in cartons:
                     x['label_name'] = label_title(serials.get(x['pack_key']), x['store'])
+            # Each consignment's S.No in the distribution file, under its number: '01' (one tab) or '01T2' (several).
+            # Horizontal files give it with the pack (build_consignments); vertical ones by their label serials
+            if not courier_mode:
+                pack_serials = _label_serials(combined, tab_of, horizontal_mode)
+                for c in consignments:
+                    sno = c.get('sno') or re.sub(r'P\d+$', '', pack_serials.get(c['cartons'][0]['pack_key'], '') if c['cartons'] else '')
+                    c['sno'] = re.sub(r'T\d+$', '', sno) if len(selected_tabs) == 1 else sno
             for c in consignments:  # the postcode the official data filled in, or why it couldn't
                 c['filled'] = (edits.get(c['id']) or {}).get('filled', '') if c['edit_source'] == 'official' else ''
                 c['fill_note'] = fill_notes.get(c['id'], '') if c.get('no_address') else ''
             kept_apart = {sid for sid, e in edits.items() if isinstance(e, dict) and e.get('separate')}
             consignments = _receiver_groups(_check_against_book(consignments, edits, book_options), kept_apart)  # one receiver's next to each other
+            consignments = _pallet_order(consignments)  # one address's people next to each other, under its pallet banner
             # A store kept at its different addresses on purpose: the file's warning about its addresses goes too
             apart = {_norm(c['destination']['receiver']) for c in consignments if c.get('kept_separate')}
             if apart:
@@ -3983,24 +4016,25 @@ def _distribution_page(mode):
 PORT = 5001
 
 
+def _port_taken(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(('127.0.0.1', port))
+            return False
+        except OSError:
+            return True
+
+
 def free_port(port):
-    """Stops every process listening on the port (e.g. an earlier copy of this app left running),
-    then waits until the port is free so this copy can start."""
-    try:
-        netstat = subprocess.run(['netstat', '-ano', '-p', 'TCP'], capture_output=True, text=True, timeout=15).stdout
-    except Exception as e:
-        print(f"[WARNING] Could not check port {port}: {e}")
-        return
-    pids = set()
-    for line in netstat.splitlines():
-        parts = line.split()
-        # Proto, Local Address, Foreign Address, State, PID. A listening socket has no foreign
-        # address (0.0.0.0:0 / [::]:0); checking that instead of the word LISTENING works in any language.
-        if (len(parts) >= 5 and parts[0] == 'TCP' and parts[1].rsplit(':', 1)[-1] == str(port)
-                and parts[2].rsplit(':', 1)[-1] == '0' and parts[-1].isdigit()):
-            pids.add(int(parts[-1]))
-    pids.discard(os.getpid())
-    pids.discard(0)
+    """Stops every process serving the port (e.g. an earlier copy of this app left running), then waits until the
+    port is free so this copy can start. Found by netstat, else Get-NetTCPConnection, else this folder's app.py
+    processes (engine/core/app_process.py: netstat now and then leaves the listening socket out); the last two only
+    when the port really is taken. Never this process or the one that started it (the venv's python.exe launcher)."""
+    from engine.core.app_process import netstat_pids, serving_pids
+    mine = {os.getpid(), os.getppid()}
+    pids = netstat_pids(port) - mine
+    if not pids and _port_taken(port):
+        pids = set(serving_pids(port, BASE_DIR, exclude=mine))
 
     for pid in sorted(pids):
         info = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'],
@@ -4014,12 +4048,9 @@ def free_port(port):
 
     if pids:
         for _ in range(50):  # Windows can take a moment to release the port
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                try:
-                    probe.bind(('127.0.0.1', port))
-                    return
-                except OSError:
-                    time.sleep(0.2)
+            if not _port_taken(port):
+                return
+            time.sleep(0.2)
         print(f"[WARNING] Port {port} is still in use.")
 
 

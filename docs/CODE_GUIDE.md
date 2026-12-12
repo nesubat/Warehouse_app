@@ -211,6 +211,8 @@ There's no secret key: the app never uses Flask's `session` or `flash()`. Error 
 
 **Auto-start (`autostart.py`, at the top of the app folder).** A Windows scheduled task (`install`) runs `pythonw autostart.py run` at logon and every minute: if nothing answers on app.py's `PORT` it calls `update()`, then starts `venv\Scripts\python.exe -u app.py` without a window, its output in `logs/server.log` (capped, `_Log`). `update()` pulls only when it's safe: on `BRANCH` (main), `git status --porcelain --untracked-files=no` empty, `git fetch` then `git merge --ff-only origin/main` (never a reset or a merge commit); then `pip install -r requirements.txt` only when its SHA-1 differs from `venv/.requirements-installed` (written after a pip that worked). Anything failing is logged (`[update] not updated: …`) and the app starts as it is. Tests: tests/test_autostart.py (throwaway git repos).
 
+**Stopping the running app** (`restart`, `stop`, and app.py's `free_port` at start): `engine/core/app_process.py` `serving_pids` finds it by netstat, else PowerShell's `Get-NetTCPConnection` (netstat now and then leaves the listening socket out, and a restart then stopped nothing: "Couldn't stop whatever is using port 5001"), else this folder's `app.py` processes by command line (never another folder's copy, `autostart.py run`, or the caller and its launcher). `_stop_app` looks a second time if the port still answers. Tests: tests/test_app_process.py.
+
 The rest of this section just creates the Flask `app` object and tells it where `templates/` and `static/` live, plus creates the `projects/` and `temp_pdf_engine/` folders if they don't exist yet.
 
 ### 4.2 The Matrix Engine routes: `/matrix` → `/preview` → `/generate` → `/download`
@@ -1849,27 +1851,39 @@ The rule that every unit lands on exactly one label is enforced in `horizontal_d
 
 **After a fix** (section 25 `refresh`): the page moves on to the next consignment still to check (after it, else the first), not while a row is being edited; when the one just fixed was the last, the page stays where it is (it used to scroll up to the table's bar).
 
-### 10.33 Pallets for one address (`courier_export.mark_pallets`)
+### 10.33 Pallets (`courier_export.mark_pallets`)
 
 Packs at one address for different people go on one pallet, booked outside the courier CSV.
-- **Sets** (`mark_pallets`, run at the end of `build_consignments`): consignments whose addresses are one place
-  (`similar_addresses`; written alike they're one consignment already) with 2 or more people between their packs. A
-  person is the pack's own receiver + Attn (`_who_key`; each carton keeps `receiver` / `contact`). `c['pallet_set']`
-  on every member, else None. Another address never joins.
-- **Grouped**: edit `'pallet': True` (script.js section 32, carried like `collect`). `c['pallet']` = `{'no', 'name',
-  'colour', 'where'}`, numbered by lowest consignment number; `x['pallet']` adds `x` / `n`, counted over the pallet's
-  packs in label order (a `2 x` pack is one pack). Collect from warehouse wins. `sendable` leaves pallets out of the
-  CSV, the label map's consignments and the address book; the label map lists them in `not_in_courier_csv` with
-  `'pallet': 'PALLET 1'`, which `packing_slots` treats like a collected pack (no courier label by design).
+- **One consignment per person** (`build_consignments`): packs are grouped by address *and* person (receiver +
+  Attn, `_norm`), and `pack_destination`'s id for an addressed pack is `address | receiver | Attn`, so each person at
+  an address is their own consignment, CSV row and set of edits. The same person's packs at one address stay one.
+- **Numbered in the distro's order**: `build_consignments` sorts consignments by their first pack's (tab, `store_no`, place in the file) and numbers them 1..N, so #1 is the file's first store; `c['sno']` is that pack's serial without the pack ('01T1'). The preview shows it under the number ('S.No 01', or '01T2' with several tabs; vertical files from `_label_serials`).
+- **Sets** (suggestions; `mark_pallets`, run at the end of `build_consignments`): consignments whose addresses are
+  one place (`similar_addresses`) with 2 or more people between their packs. A person is the pack's own receiver +
+  Attn (`_who_key`; each carton keeps `receiver` / `contact`). `c['pallet_set']` (with `where`, the address) on every
+  member, else None.
+- **Pallets** (chosen): any consignment, alone or with any others, at any address. Its edit's `'pallet'` is the
+  pallet's token (`pallet_token`: the id of the row that started it; `True`, from before tokens, is its address's
+  pallet). Same token, one pallet: `c['pallet']` = `{'no', 'name', 'colour', 'where', 'token', 'mixed',
+  'addresses'}`, numbered by lowest consignment number; `mixed` when its addresses differ (the preview's note and
+  the job report's "DIFFERENT ADDRESSES"). `x['pallet']` adds `x` (the pack's first box), `boxes` and `n` (every box on the
+  pallet), counted in label order (a `2 x` pack is two boxes: its labels are x and x + 1), and the pack's `receiver` /
+  `contact`. Collect from warehouse wins. `sendable`
+  leaves pallets out of the CSV, the label map's consignments and the address book; the label map lists them in
+  `not_in_courier_csv` with `'pallet': 'PALLET 1'`, which `packing_slots` treats like a collected pack.
 - **Colours** (`collectors.PALLET_PALETTE`, `pallet_colour`): strong fills with white ink, none a yellow, light blue or
   green and none in `PALETTE`, so a pallet is never taken for a collection.
 - **Labels** (`generate_packing_labels`, `addresses[pack]['pallet']`): the courier region filled in the pallet's colour
-  with `PALLET 1`, `PACK 3 OF 5` and the pack's own receiver and Attn (not the address: the pallet goes to one);
+  with `PALLET 1`, `BOX 3 OF 6` and the pack's own receiver and Attn (not the address: the pallet goes to one);
   its Deliver to line is that pack's person too. The rest of the label (`BOX 1 OF 2`) as before.
 - **Report**: `pallet_summary()` -> "Pallets - no courier CSV entry by design" and a fact per pallet; not counted as
   left out. Stitch Labels' page counts them as "on a pallet".
-- **Preview**: a `.pl-pallet-row` bar above the set's first consignment (people, packs, member ticks when the set is
-  several consignments), Group as pallet / Ungroup; rows get a PALLET tag and the colour (section 32 `paint`).
+- **Preview**: `_pallet_order` (app.py) puts a set's rows together in number order, where the first was (not when one
+  is in a same-receiver group), under a `.pl-pallet-row` amber banner (address, people, packs, Combine all / Split
+  all). Every row has a `.pl-pallet-switch` (on: its address's pallet if one of its people is on one, else a new
+  token) and, when on, a `.pl-pallet-pick` (every pallet, New pallet). Section 32 `paint` numbers pallets as Generate
+  does, colours the rows, banners and switches, and shows `.pl-pallet-mixed` when a pallet's rows differ in
+  `data-place` (their set, else their address).
 - **Tests**: `tests/test_pallets.py`.
 
 ### 10.19 Back up & move data (`data_transfer.py`, `/data-transfer`)

@@ -1760,3 +1760,19 @@ def test_tabs_start_unticked_and_auto_map_with_none_ticked_says_so(client, files
     page = c.post("/preview", data={"filename": name, "all_tabs": list(tabs), "selected_tabs": ["Easter"]},
                   follow_redirects=True).data.decode()
     assert _tab_boxes(page) == {"Spring Sale": False, "Easter": True} and "No tab is ticked" not in page
+
+
+def test_consignments_are_numbered_in_the_distros_order_with_its_sno(files):
+    """#1 is the first store in the distribution file (S.No 01), not the first in packing-sheet order (pack 1's code
+    A); each keeps its S.No, shown under its number in the preview."""
+    from engine.courier.courier_export import build_consignments
+    final, sig, _ = files
+    groups, _, _, _ = read(final, sig=sig)
+    cons, cartons, _ = build_consignments(groups)
+    assert [c['number'] for c in cons] == list(range(1, len(cons) + 1))
+    firsts = [min(groups[x['pack_key']]['store_no'] for x in c['cartons']) for c in cons]
+    assert firsts == sorted(firsts)  # in the file's store order
+    assert cons[0]['destination']['receiver'] == 'Corio Village' and cons[0]['sno'] == '01T1'
+    assert all(groups[x['pack_key']]['serial'].startswith(next(c for c in cons if c['number'] == x['consignment'])['sno'])
+               or len({groups[y['pack_key']]['store_no'] for c in cons for y in c['cartons'] if c['number'] == x['consignment']}) > 1
+               for x in cartons)  # each pack's consignment number points at the consignment with its S.No

@@ -494,9 +494,10 @@
                             </td>
                         </tr>
                         {% endif %}
-                        {# Packs at one address for different people: offered as a pallet (Group as pallet), above the set's
-                           first consignment. Grouped: no courier CSV entry, and each label's courier box gets the pallet's
-                           colour, PALLET 1 and PACK 3 OF 5 (script.js section 32) #}
+                        {# Several people at one address (each their own consignment): kept together under this banner, which
+                           suggests one pallet. Each row's Pallet switch puts it on or takes it off; Combine all / Split all do
+                           every row. On it: no courier CSV entry, and each label's courier box gets the pallet's colour,
+                           PALLET 1 and PACK 3 OF 5 (script.js section 32) #}
                         {% set ps = c.pallet_set %}
                         {% if ps and ps.id not in pallet_ns.seen %}
                         {% set pallet_ns.seen = pallet_ns.seen + [ps.id] %}
@@ -505,26 +506,23 @@
                                 <div class="pl-pallet-head">
                                     <span class="pl-pallet-swatch" aria-hidden="true"></span>
                                     <span class="pl-pallet-title">
-                                        <strong class="pl-pallet-name">Same address, {{ ps.people|length }} people</strong>
-                                        <span class="pl-pallet-count">· {{ ps.labels }} pack{{ '' if ps.labels == 1 else 's' }}</span>
-                                        <span class="pl-pallet-people">{% for p in ps.people %}{{ p.receiver }}{% if p.contact %} (Attn {{ p.contact }}){% endif %} ×{{ p.labels }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
+                                        <strong class="pl-pallet-name">Same address · {{ ps.people|length }} people</strong>
+                                        <span class="pl-pallet-count">· {{ ps.boxes }} box{{ '' if ps.boxes == 1 else 'es' }}</span>
+                                        <span class="pl-pallet-where">{{ ps.where }}</span>
+                                        <span class="pl-pallet-ask">Going on one pallet? Combine them, or switch <strong>Pallet</strong> on for the rows that go (any row can join any pallet with its picker).</span>
+                                        <span class="pl-pallet-note" hidden>On the pallet: no courier CSV entry, book it separately. Their labels' courier box shows this colour, <span class="pl-pallet-note-name"></span> and the pack number.</span>
                                     </span>
-                                    {% if ps.members|length > 1 %}
-                                    <span class="pl-pallet-members" role="group" aria-label="Consignments on this pallet">
-                                        {% for m in ps.members %}<label><input type="checkbox" class="pl-pallet-member" value="{{ m.id }}" checked> #{{ m.number }} {{ m.receiver }}</label>{% endfor %}
-                                    </span>
-                                    {% endif %}
-                                    <button type="button" class="pl-btn-small pl-pallet-group" title="Put these packs on one pallet: left out of the courier CSV, and each label's courier box shows the pallet's colour and number">Group as pallet</button>
-                                    <button type="button" class="pl-btn-small pl-btn-plain pl-pallet-ungroup" hidden>Ungroup</button>
+                                    <button type="button" class="pl-btn-small pl-pallet-group" title="Put every row below on one pallet">Combine all</button>
+                                    <button type="button" class="pl-btn-small pl-btn-plain pl-pallet-ungroup" title="Take every row below off the pallet: each is its own consignment again" hidden>Split all</button>
                                 </div>
-                                <div class="issue-detail pl-pallet-note" hidden>On one pallet: no courier CSV entry, book the pallet separately. Each label's courier box gets this colour, <span class="pl-pallet-note-name"></span> and its pack number.</div>
                             </td>
                         </tr>
                         {% endif %}
                         {% set col = c.collection %}
-                        <tr class="pl-con-row{% if c.book == 'unverified' %} pl-needs-check{% elif c.book == 'missing' and not col.on %} pl-no-address{% endif %}{% if c.group %} pl-in-group{% endif %}{% if col.on %} pl-collected{% endif %}" data-id="{{ c.id }}"{% if ps %} data-pallet-set="{{ ps.id }}" data-number="{{ c.number }}"{% endif %}{% if c.group %} data-group="{{ c.group.id }}"{% endif %} data-country="{{ (d.country or 'AU')|upper }}" data-state="{{ d.state }}" data-postcode="{{ d.postcode }}" data-packages="{{ c.packages }}" data-blank="{{ 1 if c.no_address else '' }}" data-original="{{ c.original_json }}" data-missing="{{ '' if col.on else missing_parts(d).strip(',') }}" data-ref="{{ (c.ref or {})|tojson|forceescape }}"{% if c.ref_held %} data-ref-held="{{ c.ref_held|tojson|forceescape }}"{% endif %}>
+                        <tr class="pl-con-row{% if c.book == 'unverified' %} pl-needs-check{% elif c.book == 'missing' and not col.on %} pl-no-address{% endif %}{% if c.group %} pl-in-group{% endif %}{% if col.on %} pl-collected{% endif %}" data-id="{{ c.id }}"{% if ps %} data-pallet-set="{{ ps.id }}"{% endif %} data-number="{{ c.number }}" data-boxes="{{ c.packages }}" data-place="{{ ps.id if ps else (c.address or c.id) }}" data-name="{{ d.receiver }}"{% if c.group %} data-group="{{ c.group.id }}"{% endif %} data-country="{{ (d.country or 'AU')|upper }}" data-state="{{ d.state }}" data-postcode="{{ d.postcode }}" data-packages="{{ c.packages }}" data-blank="{{ 1 if c.no_address else '' }}" data-original="{{ c.original_json }}" data-missing="{{ '' if col.on else missing_parts(d).strip(',') }}" data-ref="{{ (c.ref or {})|tojson|forceescape }}"{% if c.ref_held %} data-ref-held="{{ c.ref_held|tojson|forceescape }}"{% endif %}>
                             <td class="pl-courier-num">
                                 <button type="button" class="pl-edit-btn" title="Edit address" aria-label="Edit address of consignment {{ c.number }}">✏️</button>{{ c.number }}
+                                {% if c.sno %}<span class="pl-sno" title="S.No in the distribution file (the start of its labels' serial)">S.No {{ c.sno }}</span>{% endif %}
                             </td>
                             <td class="pl-who-cell">
                                 <div class="pl-fold"><div class="pl-fold-inner">
@@ -539,7 +537,13 @@
                                 <button type="button" class="pl-atl" aria-pressed="{{ 'true' if atl else 'false' }}"
                                         aria-label="Authority to leave for consignment {{ c.number }}"
                                         title="{{ 'Authority to leave: on. The courier may leave it without a signature. Click to turn it off.' if atl else 'Authority to leave: off. Someone signs for it. Click to let the courier leave it without a signature.' }}"><span class="pl-atl-switch" aria-hidden="true"></span><span class="pl-atl-text">ATL</span></button>
-                                {% if ps %}<span class="pl-courier-tag pl-tag-pallet" hidden></span>{% endif %}
+                                {# On a pallet or not, any row (section 32): the colour says which. On: the picker says which pallet
+                                   (another one to move it there, or a new one) and the tag names it #}
+                                <button type="button" class="pl-pallet-switch" aria-pressed="false" aria-label="Pallet for consignment {{ c.number }}"
+                                        title="Put this consignment on a pallet"><span class="pl-pallet-knob" aria-hidden="true"></span><span>Pallet</span></button>
+                                <select class="pl-pallet-pick" aria-label="Which pallet consignment {{ c.number }} is on" hidden></select>
+                                <span class="pl-courier-tag pl-tag-pallet" hidden></span>
+                                <span class="pl-pallet-mixed issue-detail" hidden>⚠ Different addresses on this pallet: check where it goes.</span>
                                 <span class="pl-courier-tag pl-tag-edited"{% if not c.edited or c.edit_source in ('book', 'official') %} hidden{% endif %}>Edited</span>
                                 <span class="pl-courier-tag pl-tag-filled" title="{{ c.filled }}. Use ✏️ → Reset to Excel to undo."{% if c.edit_source != 'official' %} hidden{% endif %}>Postcode filled</span>
                                 <span class="pl-courier-tag pl-tag-book" title="Filled in from the address book. Use ✏️ → Reset to Excel to undo."{% if c.edit_source != 'book' %} hidden{% endif %}>Address book</span>

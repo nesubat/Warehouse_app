@@ -409,19 +409,34 @@ def _who_key(x):
     return (_norm(x.get('receiver')), _norm(x.get('contact')))
 
 
+def pallet_token(c, edit):
+    """Which pallet a consignment is on, from its edit's 'pallet', or None. Any rows can share a pallet: each names
+    it by a token (the id of the row that started it, set by the preview's pallet switch and picker, script.js
+    section 32). True (a pallet for the address, before tokens) is its address's pallet."""
+    value = (edit or {}).get('pallet')
+    if not value:
+        return None
+    if value is True:
+        return f"set:{c['pallet_set']['id']}" if c.get('pallet_set') else str(c['id'])
+    return str(value)
+
+
 def mark_pallets(consignments, cartons, edits):
-    """Packs going to one address for different people (receivers or Attn names) can go on one pallet, booked outside
-    the courier CSV. Each such set of consignments is a pallet set, offered in the preview ('Group as pallet'):
-      - one consignment whose packs are for 2 or more people (the address written alike, or merged across rows), or
-      - consignments whose addresses are one place written slightly differently (similar_addresses), for 2 or more
-        people between them. Only the same address: a consignment elsewhere never joins.
-    c['pallet_set'] = {'id', 'members': [{'number', 'id', 'receiver'}], 'people': [{'receiver', 'contact',
-    'labels'}], 'labels'} on each member (the same dict), else None.
-    The ones grouped (edit 'pallet': True) are a pallet: c['pallet'] = {'no', 'name': 'PALLET 1', 'colour', 'where'},
-    numbered in consignment order, each with a colour of its own (collectors.pallet_colour). Collect from warehouse
-    wins: a collected consignment is never on a pallet. Each carton on one gets x['pallet'] = {'no', 'name', 'colour',
-    'where', 'x', 'n', 'receiver', 'contact'}: 'PACK 3 OF 5', counted over the pallet's packs in label order (a '2 x' pack is one: both its
-    labels say 3)."""
+    """Pallets: packs put together on one pallet, booked outside the courier CSV.
+
+    Suggested: consignments at one address for 2 or more people (receivers or Attn names; the address written alike,
+    merged across rows, or a typo apart: similar_addresses) are a pallet set, shown together in the preview under a
+    banner. c['pallet_set'] = {'id', 'where', 'members': [{'number', 'id', 'receiver'}], 'people': [{'receiver',
+    'contact', 'boxes'}], 'boxes'} on each member (the same dict), else None.
+
+    Chosen: any consignment can go on a pallet, alone or with any others, at any address (edit 'pallet': its pallet's
+    token, pallet_token). The ones with the same token are one pallet: c['pallet'] = {'no', 'name': 'PALLET 1',
+    'colour', 'where', 'token', 'mixed', 'addresses'}, numbered by their lowest consignment number, each with a colour
+    of its own (collectors.pallet_colour). 'mixed': its consignments aren't all at one address (similar_addresses):
+    the preview and the job report say so. Collect from warehouse wins: a collected consignment is never on a pallet.
+    Each carton on one gets x['pallet'] = {..., 'x', 'n', 'receiver', 'contact'}: 'PACK 3 OF 5', counted over the
+    pallet's boxes in label order: 'x' is the pack's first box ('BOX 4 OF 6'), and a '2 x' pack's second label is the
+    next number (5): 'boxes' is how many it has (packing_specs.split_count). 'n' is every box on the pallet."""
     from engine.addresses.collectors import pallet_colour
     from engine.packing_labels.packing_label_generator import similar_addresses
     for c in consignments:
@@ -440,25 +455,33 @@ def mark_pallets(consignments, cartons, edits):
         packs = [x for c in members for x in c['cartons']]
         people = {}
         for x in packs:
-            person = people.setdefault(_who_key(x), {'receiver': x['receiver'], 'contact': x['contact'], 'labels': 0})
-            person['labels'] += 1
+            person = people.setdefault(_who_key(x), {'receiver': x['receiver'], 'contact': x['contact'], 'boxes': 0})
+            person['boxes'] += split_count(x['packing_spec'])[0]
         if len(people) < 2:
             continue  # one person: an ordinary consignment (or a same-name merge, _receiver_groups)
-        found = {'id': f"pallet-set-{n}", 'labels': len(packs), 'people': list(people.values()),
+        found = {'id': f"pallet-set-{n}", 'boxes': sum(p['boxes'] for p in people.values()), 'people': list(people.values()),
+                 'where': one_line(members[0]['destination']),
                  'members': [{'number': c['number'], 'id': c['id'], 'receiver': c['destination']['receiver']} for c in members]}
         for c in members:
             c['pallet_set'] = found
+
     pallets = {}
-    for c in consignments:
-        found = c['pallet_set']
-        if not found or not (edits.get(c['id']) or {}).get('pallet') or (c.get('collection') or {}).get('on'):
+    for c in sorted(consignments, key=lambda c: c['number']):
+        token = pallet_token(c, edits.get(c['id']))
+        if not token or (c.get('collection') or {}).get('on'):
             continue
-        if found['id'] not in pallets:
+        if token not in pallets:
             no = len(pallets) + 1
             d = c['destination']
-            pallets[found['id']] = {'no': no, 'name': f"PALLET {no}", 'colour': pallet_colour(no),
-                                    'where': ", ".join(p for p in (d['line1'] or d['line2'], d['suburb']) if p)}
-        c['pallet'] = pallets[found['id']]
+            pallets[token] = {'no': no, 'name': f"PALLET {no}", 'colour': pallet_colour(no), 'token': token,
+                              'where': ", ".join(p for p in (d['line1'] or d['line2'], d['suburb']) if p),
+                              'mixed': False, 'addresses': []}
+        p = pallets[token]
+        here = one_line(c['destination']) or 'no address'
+        if not any(here == a or similar_addresses(here, a) for a in p['addresses']):
+            p['addresses'].append(here)
+        p['mixed'] = len(p['addresses']) > 1
+        c['pallet'] = p
     pallet_of = {c['number']: c['pallet'] for c in consignments if c['pallet']}
     on = {}
     for x in cartons:  # label order
@@ -466,26 +489,31 @@ def mark_pallets(consignments, cartons, edits):
         if x['consignment'] in pallet_of:
             on.setdefault(pallet_of[x['consignment']]['no'], []).append(x)
     for packs in on.values():
-        for i, x in enumerate(packs, 1):
-            # Who this pack is for: its label's pallet box names them (the address is the same for the whole pallet)
-            x['pallet'] = {**pallet_of[x['consignment']], 'x': i, 'n': len(packs), 'receiver': x['receiver'],
-                           'contact': x['contact']}
+        total, first = sum(split_count(x['packing_spec'])[0] for x in packs), 1
+        for x in packs:
+            boxes = split_count(x['packing_spec'])[0]
+            # Who this pack is for: its label's pallet box names them
+            x['pallet'] = {**pallet_of[x['consignment']], 'x': first, 'boxes': boxes, 'n': total,
+                           'receiver': x['receiver'], 'contact': x['contact']}
+            first += boxes
 
 
 def pallet_summary(consignments):
-    """The pallets of a job, in order: [{'no', 'name', 'colour', 'where', 'numbers' (consignments), 'labels',
-    'people': [{'receiver', 'contact', 'labels'}], 'rows'}] for the preview and the job report."""
+    """The pallets of a job, in order: [{'no', 'name', 'colour', 'where', 'mixed', 'addresses', 'numbers'
+    (consignments), 'boxes', 'people': [{'receiver', 'contact', 'boxes'}], 'rows'}] for the preview and the job
+    report. Boxes, not packs: a '2 x' pack is two."""
     out = {}
     for c in consignments:
         p = c.get('pallet')
         if not p:
             continue
-        row = out.setdefault(p['no'], {**p, 'numbers': [], 'labels': 0, 'people': {}, 'rows': []})
+        row = out.setdefault(p['no'], {**p, 'numbers': [], 'boxes': 0, 'people': {}, 'rows': []})
         row['numbers'].append(c['number'])
         for x in c['cartons']:
-            row['labels'] += 1
-            person = row['people'].setdefault(_who_key(x), {'receiver': x['receiver'], 'contact': x['contact'], 'labels': 0})
-            person['labels'] += 1
+            boxes = split_count(x['packing_spec'])[0]
+            row['boxes'] += boxes
+            person = row['people'].setdefault(_who_key(x), {'receiver': x['receiver'], 'contact': x['contact'], 'boxes': 0})
+            person['boxes'] += boxes
             row['rows'] += x.get('excel_rows') or []
     return [{**r, 'people': list(r['people'].values()), 'rows': sorted(set(r['rows']))} for _, r in sorted(out.items())]
 
@@ -655,7 +683,8 @@ def pack_destination(group):
     """(consignment id, address as read from Excel) for a pack, or None when it has neither an address nor a
     store / receiver name. A pack with a name but no postcode (a file with only receiver names) still gets a
     consignment, so its address can be filled in from the address book or typed in the preview. The id is the
-    Excel address, or 'name:' + the receiver when there's no postcode, so it's the same on every refresh."""
+    Excel address and who it's for (receiver | Attn), or 'name:' + the receiver when there's no postcode, so it's
+    the same on every refresh."""
     dest = resolve_destination(group)
     given, store = _tidy(group.get('receiver_name')), _tidy(group.get('store_name'))
     installer = bool(group.get('install')) and not given
@@ -666,7 +695,10 @@ def pack_destination(group):
         dest = {'receiver': receiver, 'contact': attn_text(group.get('contact')), 'line1': '', 'line2': '', 'suburb': '', 'state': '', 'postcode': '',
                 'country': 'AU', 'authority_to_leave': False, 'raw': ''}
     if dest['postcode']:
-        return _address_key(one_line(dest)), dest
+        # The address and who it's for: two people at one address are two consignments, each with its own edits
+        # (build_consignments, mark_pallets); the same person's packs there share it
+        person = f"{_norm(dest['receiver'] or store)}|{_norm(dest.get('contact'))}"
+        return f"{_address_key(one_line(dest))}|{person}", dest
     if dest['receiver']:
         return f"name:{_norm(dest['receiver'])}|{_address_key(one_line(dest))}", dest
     if installer and store:
@@ -687,7 +719,8 @@ def source_destinations(pack_groups):
 
 
 def build_consignments(pack_groups, edits=None, default_service='', resolve_spec=None, weights=None, verified_place=None):
-    """Groups packs by delivery address. Returns (consignments, cartons, warnings).
+    """Groups packs by delivery address and person (receiver and Attn): someone else at the same address is a
+    consignment of their own. Returns (consignments, cartons, warnings).
 
     edits: {consignment id: {address fields..., 'service_code': ...}} from the preview table. The id is the
     address as read from Excel, so it stays the same however often the preview is refreshed. Edits apply before
@@ -717,6 +750,12 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
     assign_barcodes(pack_groups)
     consignments, cartons, warnings = {}, [], []
     skipped, unsized, unread = [], [], []
+
+    # Where each consignment comes in the distribution file: its first pack's tab and the store's number there (S.No,
+    # horizontal files' store_no), else the pack's place in the file (vertical files list packs in file order)
+    in_file = {}
+    for index, (key, g) in enumerate(pack_groups.items()):
+        in_file[key] = (g.get('tab_no') or 1, g.get('store_no') or 0, index)
 
     for key, g in pack_groups.items():
         store = _tidy(g['store_name'])
@@ -749,7 +788,11 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
                 final = {**final, 'state': place['state']}
                 postcode_from = postcode_from or (final['postcode'], final['postcode'])
         # Packs still without a postcode stay apart (one consignment per receiver) until an address is given
-        addr_key = _address_key(one_line(final)) if final['postcode'] else source_id
+        # One consignment per address and person: packs for the same receiver and Attn at one address go together,
+        # someone else's at that address are a consignment of their own (their own name on the courier label). They
+        # can still go on one pallet together (mark_pallets).
+        addr_key = (_address_key(one_line(final)), _norm(final['receiver'] or store), _norm(final.get('contact'))) \
+            if final['postcode'] else source_id
         if addr_key not in consignments:
             consignments[addr_key] = {
                 'number': len(consignments) + 1, 'id': source_id,
@@ -761,6 +804,8 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
                 'cartons': [],
             }
         con = consignments[addr_key]
+        if in_file[key] < con.get('_place', in_file[key] + (1,)):
+            con['_place'], con['_first'] = in_file[key], key
         carton = {
             'pack_key': key, 'source_id': source_id, 'store': store, 'packing_spec': _tidy(g['pack_spec_name']),
             'label_no': g['label_no'], 'label_total': g['label_total'],
@@ -777,7 +822,17 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
         con['cartons'].append(carton)
         cartons.append(carton)
 
-    cons = list(consignments.values())
+    # Numbered in the distribution file's order (tab, then S.No), not the packing sheet's: #1 is the first store in
+    # the file, so the preview, the job report and the courier CSV follow the distro. Each keeps its 'sno' ('01T1', its
+    # first store's serial without the pack) to show beside it
+    cons = sorted(consignments.values(), key=lambda c: c['_place'])
+    renumber = {c['number']: n for n, c in enumerate(cons, 1)}
+    for c in cons:
+        c['number'] = renumber[c['number']]
+        c['sno'] = re.sub(r'P\d+$', '', str(pack_groups[c.pop('_first')].get('serial') or ''))
+        del c['_place']
+    for x in cartons:
+        x['consignment'] = renumber[x['consignment']]
     for c in cons:
         c['service_code_used'] = c['service_code'] or _tidy(default_service)
         c['collection'] = collection(c['destination'], edits.get(c['id'], {}))

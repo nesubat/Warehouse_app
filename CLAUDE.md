@@ -19,7 +19,8 @@ Code is grouped by feature under `engine/`; `app.py` (routes) stays at the top a
 (`from engine.courier.courier_export import …`). Paths to `data/` and the app folder come from `engine/core/paths.py`.
 - `engine/core/` shared: `core_math.py`, `app_log.py`, `paths.py`, `data_transfer.py` (Back up & Move), `log_view.py`
   (the Logs page reads `logs/warehouse.log` as runs), `progress.py` (the loading overlay's bar: `progress.stage` / `tick`),
-  `env_file.py` (loads `.env`: `WAREHOUSE_HELP_URL` -> nav Help link), `project_record.py` (`project_record.json`: tools used, job).
+  `env_file.py` (loads `.env`: `WAREHOUSE_HELP_URL` -> nav Help link), `project_record.py` (`project_record.json`: tools used, job),
+  `app_process.py` (which process serves the port, for `autostart.py restart` / `stop` and `free_port`).
 - `engine/packing_sheets/matrix_engine.py` Packing Sheets (xlwings). Writes Final file (a "Code for Pack <name>" column at the start of
   each selected pack), Packing Sheet, and Signature Links (a tab of store codes per tab, `Divider Barcodes`,
   `Label Plugin`). `engine/packing_sheets/subgroup_engine.py` adds "Code for pack <name>: 1-5" columns.

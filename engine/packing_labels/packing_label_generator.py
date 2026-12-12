@@ -1418,7 +1418,7 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
     collectors.label_text) gets that note and 'PACK 2 OF 3' there, counted over its store's boxes only, in the
     collector's colours ('collect_colour': {'fill', 'ink'} hex; red on yellow when not given).
     One on a pallet ('pallet': {'name': 'PALLET 1', 'x', 'n', 'receiver', 'contact', 'colour'},
-    courier_export.mark_pallets) gets 'PALLET 1', 'PACK 3 OF 5' and who the pack is for there instead, in the pallet's
+    courier_export.mark_pallets) gets 'PALLET 1', 'BOX 3 OF 6' and who the pack is for there instead, in the pallet's
     colour (not the address: the whole pallet goes to one).
     A pack missing from addresses shows its Excel address.
     report: the job report (draw_report_pages) put in front as page 1; the page numbers returned count it.
@@ -1551,7 +1551,7 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                         # for and which of its packs this is, where the courier label would go, filled with that
                         # person's colour (collectors.py: Kyle red on yellow, everyone else their own, same every job).
                         # On a pallet instead: 'PALLET 1', which of the pallet's packs this is ('PACK 3 OF 5': both
-                        # labels of a '2 x' pack say 3) and who it's for (receiver, Attn), in the pallet's colour (white on a strong
+                        # labels of a '2 x' pack say 3 and 4: boxes are counted) and who it's for (receiver, Attn), in the pallet's colour (white on a strong
                         # fill, never a collector's), so packers put the boxes together whenever they were packed
                         from engine.addresses.collectors import KYLE_COLOUR, as_rgb
                         colour = (pallet or {}).get('colour') or info.get('collect_colour') or KYLE_COLOUR
@@ -1574,7 +1574,8 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                             who = " ".join(str(pallet.get('receiver') or store or '').split())
                             attn = " ".join(str(pallet.get('contact') or '').split())
                             blocks = [fitted(_latin(pallet['name']), 40, 16, 1),
-                                      fitted(f"PACK {pallet['x']} OF {pallet['n']}", 26, 12, 1),
+                                      # This box's number on the pallet: a '2 x' pack's second label is the next
+                                      fitted(f"BOX {pallet['x'] + box - 1} OF {pallet['n']}", 26, 12, 1),
                                       fitted(_latin(who), 18, 10, 2),
                                       fitted(_latin(f"Attn {attn}") if attn else '', 14, 9, 2)]
                         else:

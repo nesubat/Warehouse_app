@@ -1,6 +1,6 @@
 """Pallets: packs going to one address for different people (receivers or Attn names) put on one pallet, booked
 outside the courier CSV (courier_export.mark_pallets). Grouped in the preview; each label's courier box then shows the
-pallet's colour, 'PALLET 1' and 'PACK 3 OF 5'."""
+pallet's colour, 'PALLET 1' and 'BOX 3 OF 6' (boxes are counted: a '2 x' pack is two)."""
 import os
 import sys
 
@@ -40,7 +40,7 @@ def test_a_pallet_is_offered_only_for_one_address_with_several_people():
     other = next(c for c in cons if c['destination']['line1'] == '99 Beach Road')
     assert hall['pallet_set'] and other['pallet_set'] is None  # one person at Beach Road: nothing to group
     assert {p['receiver'] for p in hall['pallet_set']['people']} == {'King Living Bondi', 'John Smith'}
-    assert hall['pallet_set']['labels'] == 5 and all(c['pallet'] is None for c in cons)  # nothing grouped until clicked
+    assert hall['pallet_set']['boxes'] == 6 and all(c['pallet'] is None for c in cons)  # nothing grouped until clicked
     # One person at one address: no pallet; the same receiver with two Attn names is two people
     alone, _, _ = build_consignments({'a': _group('Store', '1 Main St', 2), 'b': _group('Store', '1 Main St', 3)})
     assert alone[0]['pallet_set'] is None
@@ -59,15 +59,17 @@ def test_the_same_address_written_slightly_differently_is_one_set_another_addres
     assert by['14 Hall Street']['pallet_set'] is None  # another street number: another place
 
 
-def test_a_grouped_pallet_leaves_the_courier_csv_and_counts_packs_not_boxes():
+def test_a_grouped_pallet_leaves_the_courier_csv_and_counts_boxes():
     (cons, cartons, _), _ = _grouped(_job())
     csv_cons, csv_cartons = sendable(cons, cartons)
     assert [c['destination']['line1'] for c in csv_cons] == ['99 Beach Road'] and len(csv_cartons) == 1
     on = [x for x in cartons if x['pallet']]
-    # 2 packs + 3 packs (one of them 2 x OB250150150): 5 packs on the pallet, numbered in label order
-    assert [(x['pallet']['name'], x['pallet']['x'], x['pallet']['n']) for x in on] == [('PALLET 1', n, 5) for n in range(1, 6)]
+    # 2 packs + 3 packs, one of them 2 x OB250150150: 6 boxes on the pallet, numbered in label order; the '2 x'
+    # pack starts at 4 and takes 4 and 5
+    assert [(x['pallet']['name'], x['pallet']['x'], x['pallet']['boxes'], x['pallet']['n']) for x in on] == \
+           [('PALLET 1', 1, 1, 6), ('PALLET 1', 2, 1, 6), ('PALLET 1', 3, 1, 6), ('PALLET 1', 4, 2, 6), ('PALLET 1', 6, 1, 6)]
     summary = pallet_summary(cons)
-    assert len(summary) == 1 and summary[0]['labels'] == 5 and summary[0]['rows'] == [2, 3, 4, 5, 6]
+    assert len(summary) == 1 and summary[0]['boxes'] == 6 and summary[0]['rows'] == [2, 3, 4, 5, 6]
     assert summary[0]['where'] == '12 Hall Street, BONDI'
 
 
@@ -82,7 +84,8 @@ def test_labels_show_the_pallet_and_a_two_box_pack_keeps_both_labels_and_its_wat
     assert len(pages) == 7  # 6 packs, the '2 x' one two labels
     on_pallet = [t for t in pages if 'PALLET 1' in t]
     assert len(on_pallet) == 6
-    assert sum('PACK 4 OF 5' in t for t in on_pallet) == 2  # both labels of the '2 x' pack: the same pack number
+    # Every box its own number: the '2 x' pack's two labels are 4 and 5 of 6
+    assert [next(n for n in range(1, 7) if f'BOX {n} OF 6' in t) for t in on_pallet] == [1, 2, 3, 4, 5, 6]
     assert sum('BOX 1 OF 2' in t or 'BOX 2 OF 2' in t for t in pages) == 2  # its watermark, as before
     assert not any('PALLET' in t for t in pages if 'Other Store' in t)
 
@@ -125,8 +128,8 @@ def test_the_job_report_lists_pallets_and_never_calls_them_left_out(monkeypatch,
     titles = {s['title']: s['items'] for s in report['sections']}
     assert not titles["Not in the courier CSV - no complete address, no courier label will come"]
     pallets = next(v for k, v in titles.items() if k.startswith("Pallets"))
-    assert pallets == ["PALLET 1 (12 Hall Street, BONDI): 5 packs - King Living Bondi x2, John Smith x3 - rows 2-6"]
-    assert ("Pallet 1", "5 packs") in report['facts']
+    assert pallets == ["PALLET 1 (12 Hall Street, BONDI): 6 boxes - King Living Bondi x2, John Smith x4 - rows 2-6"]
+    assert ("Pallet 1", "6 boxes") in report['facts']
 
 
 def test_the_pallet_box_names_who_the_pack_is_for_not_the_address(tmp_path):
@@ -140,8 +143,8 @@ def test_the_pallet_box_names_who_the_pack_is_for_not_the_address(tmp_path):
     generate_packing_labels(groups, str(pdf), ['job_no', 'qty'], addresses)
     box = fitz.Rect(MARGIN, MARGIN, MARGIN + ZONE_A_W, MARGIN + ZONE_A_H)
     panels = [" ".join(p.get_text(clip=box).split()) for p in fitz.open(pdf)]
-    assert panels[0] == "PALLET 1 PACK 1 OF 2 King Living Bondi Attn Sam Lee"
-    assert panels[1] == "PALLET 1 PACK 2 OF 2 John Smith Attn Amy"
+    assert panels[0] == "PALLET 1 BOX 1 OF 2 King Living Bondi Attn Sam Lee"
+    assert panels[1] == "PALLET 1 BOX 2 OF 2 John Smith Attn Amy"
     assert not any('Hall' in t for t in panels)
 
 
@@ -156,3 +159,85 @@ def test_the_foot_row_chips_never_run_into_the_packing_spec_box(tmp_path):
         chips = [d['rect'] for d in foot if not d.get('fill')]  # LABEL, PAGE and BOX outlines
         assert len(chips) == 3 and max(r.x1 for r in chips) < spec_box.x0, page.number
         assert spec_box.x1 > page.rect.width / 3  # still at the right of the courier column, its full height
+
+
+def test_each_person_at_one_address_is_their_own_consignment_and_csv_row():
+    """Not on a pallet: each person is sent on their own, under their own name (no longer merged under the first)."""
+    cons, cartons, _ = build_consignments(_job())
+    at_hall = [c for c in cons if c['destination']['line1'] == '12 Hall Street']
+    assert sorted(c['destination']['receiver'] for c in at_hall) == ['John Smith', 'King Living Bondi']
+    assert len({c['id'] for c in at_hall}) == 2  # each its own edits
+    sent, _ = sendable(cons, cartons)
+    assert len(sent) == 3
+    # The same person's packs at one address are still one consignment
+    assert next(c for c in at_hall if c['destination']['receiver'] == 'John Smith')['packages'] == 4  # 1 + 2 x + 1
+
+
+def test_only_the_rows_switched_on_go_on_the_pallet():
+    groups = _job()
+    cons, _, _ = build_consignments(groups)
+    john = next(c for c in cons if c['destination']['receiver'] == 'John Smith')
+    cons, cartons, _ = build_consignments(groups, {john['id']: {'pallet': True}})
+    on = [c['destination']['receiver'] for c in cons if c['pallet']]
+    assert on == ['John Smith']
+    assert [(x['pallet']['x'], x['pallet']['n']) for x in cartons if x['pallet']] == [(1, 4), (2, 4), (4, 4)]  # 1 + 2 x + 1
+    sent, _ = sendable(cons, cartons)
+    assert sorted(c['destination']['receiver'] for c in sent) == ['King Living Bondi', 'Other Store']
+
+
+def test_the_preview_keeps_one_addresss_people_together_in_number_order():
+    import app as app_module
+    rows = [{'number': 1, 'pallet_set': {'id': 'a'}}, {'number': 2, 'pallet_set': None},
+            {'number': 3, 'pallet_set': {'id': 'a'}}, {'number': 4, 'pallet_set': {'id': 'b'}},
+            {'number': 5, 'pallet_set': {'id': 'b'}, 'group': {'id': 'g5'}}, {'number': 6, 'pallet_set': {'id': 'b'}}]
+    order = [c['number'] for c in app_module._pallet_order([rows[2], rows[1], rows[0], rows[3], rows[4], rows[5]])]
+    assert order[:3] == [1, 3, 2]  # 1 and 3 together where the first of them was
+    assert order[3:] == [4, 5, 6]  # one of them in a same-receiver group: left where they were
+
+
+def test_any_consignment_can_be_a_pallet_on_its_own():
+    """A store with nobody else at its address: its Pallet switch makes it a pallet by itself, the same rules."""
+    groups = _job()
+    cons, _, _ = build_consignments(groups)
+    other = next(c for c in cons if c['destination']['receiver'] == 'Other Store')
+    assert other['pallet_set'] is None  # nothing suggested
+    cons, cartons, _ = build_consignments(groups, {other['id']: {'pallet': other['id']}})
+    on = [c for c in cons if c['pallet']]
+    assert [c['destination']['receiver'] for c in on] == ['Other Store'] and on[0]['pallet']['name'] == 'PALLET 1'
+    assert not on[0]['pallet']['mixed']
+    sent, _ = sendable(cons, cartons)
+    assert 'Other Store' not in [c['destination']['receiver'] for c in sent]
+    assert [(x['pallet']['x'], x['pallet']['n']) for x in cartons if x['pallet']] == [(1, 1)]
+
+
+def test_rows_of_the_users_choice_share_a_pallet_by_its_token_at_any_address():
+    groups = _job()
+    cons, _, _ = build_consignments(groups)
+    by = {c['destination']['receiver']: c for c in cons}
+    token = by['John Smith']['id']
+    edits = {by['John Smith']['id']: {'pallet': token}, by['Other Store']['id']: {'pallet': token},
+             by['King Living Bondi']['id']: {'pallet': 'another'}}
+    cons, cartons, _ = build_consignments(groups, edits)
+    by = {c['destination']['receiver']: c for c in cons}
+    assert by['John Smith']['pallet'] is by['Other Store']['pallet']  # one pallet, two addresses
+    assert by['John Smith']['pallet']['mixed'] and len(by['John Smith']['pallet']['addresses']) == 2
+    assert by['King Living Bondi']['pallet']['name'] != by['John Smith']['pallet']['name']
+    # Numbered by their lowest consignment number: King Living Bondi (#1) is PALLET 1
+    assert by['King Living Bondi']['pallet']['name'] == 'PALLET 1' and by['John Smith']['pallet']['name'] == 'PALLET 2'
+    summary = pallet_summary(cons)
+    assert [(p['name'], p['boxes'], p['mixed']) for p in summary] == [('PALLET 1', 2, False), ('PALLET 2', 5, True)]
+
+
+def test_the_report_warns_when_a_pallet_holds_different_addresses(monkeypatch, tmp_path):
+    import app as app_module
+    from engine.addresses.address_book import AddressBook
+    monkeypatch.setattr(app_module, "ADDRESS_BOOK", AddressBook(str(tmp_path / "book.db")))
+    groups = _job()
+    cons, _, _ = build_consignments(groups)
+    edits = {c['id']: {'pallet': 'one'} for c in cons if c['destination']['receiver'] in ('John Smith', 'Other Store')}
+    cons, cartons, _ = build_consignments(groups, edits)
+    sent, sent_cartons = sendable(cons, cartons)
+    report = app_module._generation_report('J1', 'P', 'J1', [], cartons, sent_cartons, sent, {c['number']: c for c in cons},
+                                           'IPEC', {}, pallets=pallet_summary(cons))
+    line = next(s for s in report['sections'] if s['title'].startswith("Pallets"))['items'][0]
+    assert "DIFFERENT ADDRESSES" in line and "12 Hall Street" in line and "99 Beach Road" in line
