@@ -2273,3 +2273,19 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-atl[aria-pressed="true"] .pl-atl-switch::after { transform: translateX(10px); }
 .pl-page .pl-collected .pl-atl { display: none; }  /* collected: nothing is left anywhere */
 @media (prefers-reduced-motion: reduce) { .pl-page .pl-atl, .pl-page .pl-atl-switch, .pl-page .pl-atl-switch::after { transition: none; } }
+
+/* Pallets (script.js section 32): the set's bar above its first consignment, and its rows, in the pallet's colour once grouped */
+.pl-page .pl-pallet-row td { background: #f4f6f7; border-top: 2px solid #aab7b8; padding: 8px 10px; }
+.pl-page .pl-pallet-row.pl-pallet-on td { background: #fff; border-top: 3px solid var(--pallet-fill, #aab7b8); }
+.pl-page .pl-pallet-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.pl-page .pl-pallet-title { margin-right: auto; }
+.pl-page .pl-pallet-count { color: #5d6d7e; }
+.pl-page .pl-pallet-people { display: block; margin-top: 2px; color: #5d6d7e; font-size: 12px; }
+.pl-page .pl-pallet-swatch { flex: none; width: 18px; height: 18px; border: 2px dashed #aab7b8; border-radius: 4px; }
+.pl-page .pl-pallet-on .pl-pallet-swatch { border: 0; background: var(--pallet-fill); }
+.pl-page .pl-pallet-on .pl-pallet-name { color: var(--pallet-fill); }
+.pl-page .pl-pallet-members { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: #2c3e50; }
+.pl-page .pl-pallet-members label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.pl-page .pl-pallet-note { margin-top: 6px; }
+.pl-page .pl-con-row.pl-on-pallet td:first-child { box-shadow: inset 4px 0 0 var(--pallet-fill); }
+.pl-page .pl-courier-tag.pl-tag-pallet { border-color: var(--pallet-fill); background: var(--pallet-fill); color: var(--pallet-ink); }

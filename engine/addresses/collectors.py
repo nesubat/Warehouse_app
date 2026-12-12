@@ -112,3 +112,28 @@ def as_rgb(hex_colour):
     """'#FFEB40' -> (1.0, 0.92, 0.25) for drawing in the PDF."""
     h = str(hex_colour or '').lstrip('#')
     return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)) if len(h) == 6 else (0, 0, 0)
+
+
+# Pallets (packs at one address for different people, put on one pallet and booked outside the courier CSV): their
+# labels' courier region is filled with the pallet's colour. Strong, dark fills with white text, where every collector
+# colour above is a light fill with dark text, so a pallet is never taken for a collection on the floor. None is a
+# yellow, light blue or green (Kyle's, Gessie's, 'client'). script.js section 32 gets this list from the page.
+PALLET_PALETTE = [{'fill': f, 'ink': '#FFFFFF'} for f in (
+    '#C62828',  # red
+    '#6A1B9A',  # purple
+    '#E65100',  # deep orange
+    '#AD1457',  # magenta
+    '#00695C',  # dark teal
+    '#4E342E',  # brown
+    '#283593',  # indigo
+    '#37474F',  # charcoal
+)]
+
+
+def pallet_colour(number, avoid=()):
+    """Pallet 1, 2 … of a job: the next colour of PALLET_PALETTE, never one in avoid (any collector's fill, which they
+    never are, but a colour brought in by Back up & Move could be). After the last colour they're used again: the
+    pallet number printed in the region still tells them apart."""
+    avoid = {str(a).upper() for a in avoid} | RESERVED
+    usable = [c for c in PALLET_PALETTE if c['fill'] not in avoid] or PALLET_PALETTE
+    return dict(usable[(int(number) - 1) % len(usable)])

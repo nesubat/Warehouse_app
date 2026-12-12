@@ -230,7 +230,8 @@ def packing_slots(label_map):
             out.append({'slot': slot_name(pk['item_reference'], box, boxes), 'item_reference': pk['item_reference'],
                         'box': box, 'boxes': boxes, 'page': pages[box - 1] if box - 1 < len(pages) else None,
                         'pack': {**pk, 'store': store}, 'not_in_csv': left_out,
-                        'collect': (pk.get('collect') or '') if left_out else ''})
+                        # Collected ('KYLE TO COLLECT') or on a pallet ('PALLET 1'): no courier label by design
+                        'collect': (pk.get('collect') or pk.get('pallet') or '') if left_out else ''})
     out.sort(key=lambda sl: (sl['page'] or 10 ** 9))
     return out
 
@@ -952,7 +953,7 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
             entry['four_up'] = f"page {at(page_idx)}, {quadrant}"
         groups = [
             f"{_pages([at(n) for n in range(len(order))])}: the packing labels in their own order - {len(placed)} with their "
-            f"courier label, {len(plan['missing'])} without" + (f", {len(collected)} to be collected" if collected else '')
+            f"courier label, {len(plan['missing'])} without" + (f", {len(collected)} collected or on a pallet" if collected else '')
             if order else '',
             (f"{_pages([at(p) for p in four_up_pages])}: courier labels that matched no packing label, 4-up "
              f"({len(leftovers)}) - cut the stack into quarters, then stack top-left, top-right, bottom-left, bottom-right "

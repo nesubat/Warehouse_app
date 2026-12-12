@@ -1077,12 +1077,12 @@ def _spec_panel(page, rect, spec):
     _draw_lines(page, lines, x0, x1, rect.y0 + (rect.height - len(lines) * size * LINE) / 2, "hebo", size, white)
 
 
-def _counter_chip(page, x0, y0, text, size=11):
-    w = fitz.get_text_length(text, fontname="hebo", fontsize=size) + 16
+def _counter_chip(page, x0, y0, text, size=11, pad=8):
+    w = fitz.get_text_length(text, fontname="hebo", fontsize=size) + 2 * pad
     h = size * LINE + 8
     chip = fitz.Rect(x0, y0, x0 + w, y0 + h)
     _round_rect(page, chip, h / 2, color=(0, 0, 0), width=1.5)
-    page.insert_text((x0 + 8, y0 + 4 + size * 0.92), text, fontname="hebo", fontsize=size)
+    page.insert_text((x0 + pad, y0 + 4 + size * 0.92), text, fontname="hebo", fontsize=size)
     return chip
 
 
@@ -1417,6 +1417,9 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
     (sent=False) says so in the courier label region; one collected instead ('collect': 'KYLE TO COLLECT',
     collectors.label_text) gets that note and 'PACK 2 OF 3' there, counted over its store's boxes only, in the
     collector's colours ('collect_colour': {'fill', 'ink'} hex; red on yellow when not given).
+    One on a pallet ('pallet': {'name': 'PALLET 1', 'x', 'n', 'receiver', 'contact', 'colour'},
+    courier_export.mark_pallets) gets 'PALLET 1', 'PACK 3 OF 5' and who the pack is for there instead, in the pallet's
+    colour (not the address: the whole pallet goes to one).
     A pack missing from addresses shows its Excel address.
     report: the job report (draw_report_pages) put in front as page 1; the page numbers returned count it.
     A Packing Spec with a box count in front ('2 x OB170170170', packing_specs.split_count) gets one full set of
@@ -1542,27 +1545,43 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                 if page_num == 1:
                     zone_a_rect = fitz.Rect(MARGIN, MARGIN, MARGIN + ZONE_A_W, MARGIN + ZONE_A_H)
                     page.draw_rect(zone_a_rect, color=(0.8, 0.8, 0.8), width=0.5, dashes="[3] 0")
-                    if info.get('collect'):
+                    pallet = info.get('pallet')
+                    if info.get('collect') or pallet:
                         # Collected, not sent ('Kyle collect from warehouse'): who collects, the store the packs are
                         # for and which of its packs this is, where the courier label would go, filled with that
-                        # person's colour (collectors.py: Kyle red on yellow, everyone else their own, same every job)
+                        # person's colour (collectors.py: Kyle red on yellow, everyone else their own, same every job).
+                        # On a pallet instead: 'PALLET 1', which of the pallet's packs this is ('PACK 3 OF 5': both
+                        # labels of a '2 x' pack say 3) and who it's for (receiver, Attn), in the pallet's colour (white on a strong
+                        # fill, never a collector's), so packers put the boxes together whenever they were packed
                         from engine.addresses.collectors import KYLE_COLOUR, as_rgb
-                        colour = info.get('collect_colour') or KYLE_COLOUR
+                        colour = (pallet or {}).get('colour') or info.get('collect_colour') or KYLE_COLOUR
                         panel = fitz.Rect(zone_a_rect.x0 + 8, zone_a_rect.y0 + 8, zone_a_rect.x1 - 8, zone_a_rect.y1 - 8)
                         red = as_rgb(colour['ink'])  # the ink: red on Kyle's yellow
                         page.draw_rect(panel, color=red, fill=as_rgb(colour['fill']), width=2)
                         room = panel.width - 20
 
                         def fitted(text, size, least, most_lines):
-                            # Biggest size (down to least) at which no word runs past the panel
+                            # Biggest size (down to least) at which no word runs past the panel; nothing for no text
+                            # (a pack on a pallet with no Attn)
+                            if not text.split():
+                                return []
                             while size > least and max(fitz.get_text_length(w, fontname="hebo", fontsize=size)
                                                        for w in text.split()) > room:
                                 size -= 1
                             return [(line, size) for line in _wrap(text, "hebo", size, room)[:most_lines]]
 
-                        blocks = [fitted(_latin(info['collect']), 26, 12, 3),
-                                  fitted(_latin(" ".join(str(store).split())), 18, 10, 3),
-                                  fitted(f"PACK {boxes_seen[_norm(store)]} OF {store_boxes[_norm(store)]}", 22, 12, 1)]
+                        if pallet:
+                            who = " ".join(str(pallet.get('receiver') or store or '').split())
+                            attn = " ".join(str(pallet.get('contact') or '').split())
+                            blocks = [fitted(_latin(pallet['name']), 40, 16, 1),
+                                      fitted(f"PACK {pallet['x']} OF {pallet['n']}", 26, 12, 1),
+                                      fitted(_latin(who), 18, 10, 2),
+                                      fitted(_latin(f"Attn {attn}") if attn else '', 14, 9, 2)]
+                        else:
+                            blocks = [fitted(_latin(info['collect']), 26, 12, 3),
+                                      fitted(_latin(" ".join(str(store).split())), 18, 10, 3),
+                                      fitted(f"PACK {boxes_seen[_norm(store)]} OF {store_boxes[_norm(store)]}", 22, 12, 1)]
+                        blocks = [b for b in blocks if b]
                         gap = 14
                         height = sum(sz * 1.2 for b in blocks for _, sz in b) + gap * (len(blocks) - 1)
                         y = panel.y0 + (panel.height - height) / 2
@@ -1614,17 +1633,26 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                             page.insert_text((zone_b.x0, y + 9), line, fontname="helv", fontsize=9)
                             y += 9 * LINE
 
-                    # The Packing Spec box at the right of the foot row, the chips beside it (smaller type if they must)
-                    _spec_panel(page, fitz.Rect(zone_b.x1 - SPEC_BOX_W, zone_b.y1 - SPEC_ROW_H, zone_b.x1, zone_b.y1), spec)
+                    # The Packing Spec box at the right of the foot row, the chips beside it, never over it: smaller
+                    # type first; then (three chips: 'BOX 1 OF 2' too) tighter chips, and the spec box gives up some
+                    # width (a quarter at most: its own type shrinks to fit)
                     chips = [label_text, page_text] + ([f"BOX {box} OF {boxes}"] if boxes > 1 else [])
-                    room_w = zone_b.width - SPEC_BOX_W - 8
-                    chip_size = CHIP1_SIZE
-                    while chip_size > 7 and sum(_text_len(t, "hebo", chip_size) + 16 for t in chips) + 6 * (len(chips) - 1) > room_w:
+
+                    def chips_w(size, pad):
+                        return sum(_text_len(t, "hebo", size) + 2 * pad for t in chips) + 6 * (len(chips) - 1)
+                    spec_w, chip_size, chip_pad = SPEC_BOX_W, CHIP1_SIZE, 8
+                    while chip_size > 7 and chips_w(chip_size, chip_pad) > zone_b.width - spec_w - 8:
                         chip_size -= 0.5
+                    if chips_w(chip_size, chip_pad) > zone_b.width - spec_w - 8:
+                        chip_pad = 5
+                        spec_w = max(SPEC_BOX_W * 0.75, min(SPEC_BOX_W, zone_b.width - 8 - chips_w(chip_size, chip_pad)))
+                        while chip_size > 6 and chips_w(chip_size, chip_pad) > zone_b.width - spec_w - 8:
+                            chip_size -= 0.5
+                    _spec_panel(page, fitz.Rect(zone_b.x1 - spec_w, zone_b.y1 - SPEC_ROW_H, zone_b.x1, zone_b.y1), spec)
                     chip_y = zone_b.y1 - SPEC_ROW_H + (SPEC_ROW_H - (chip_size * LINE + 8)) / 2
                     x = zone_b.x0
                     for t in chips:
-                        x = _counter_chip(page, x, chip_y, t, size=chip_size).x1 + 6
+                        x = _counter_chip(page, x, chip_y, t, size=chip_size, pad=chip_pad).x1 + 6
 
                     grid_x0 = zone_a_rect.x1 + GAP
                     cols = FIRST_COLS

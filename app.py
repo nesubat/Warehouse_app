@@ -35,7 +35,7 @@ from engine.courier.packing_specs import SpecStore, parse_formula, likely_meant,
 from engine.courier.courier_import import read_allocation, scan_columns, mapping_fields, reference_in_sheets, PACK_FIELD, \
     FIELD_NAMES as IMPORT_FIELD_NAMES
 from engine.addresses import address_reference
-from engine.addresses.collectors import (KYLE_COLOUR, PALETTE, STANDARD, CLIENT_COLOUR, RESERVED, name_key,
+from engine.addresses.collectors import (KYLE_COLOUR, PALETTE, PALLET_PALETTE, STANDARD, CLIENT_COLOUR, RESERVED, name_key,
                                          label_text as collector_label)
 from engine.core import data_transfer
 from engine.addresses.address_book import one_line as address_one_line
@@ -44,7 +44,7 @@ from engine.packing_labels.label_stitcher import (read_courier_csv, courier_csv_
 import threading
 from collections import Counter
 import secrets
-from engine.courier.courier_export import (collect_summary, unique_codes, build_consignments, detect_series, write_label_map, one_line, DEFAULT_FIXED,
+from engine.courier.courier_export import (collect_summary, pallet_summary, unique_codes, build_consignments, detect_series, write_label_map, one_line, DEFAULT_FIXED,
                             write_courier_csv, open360_item_references, clean_export, load_export_defaults,
                             save_export_defaults, EXPORT_DEFAULTS, open360_items, write_open360_csv,
                             source_destinations, sendable, fill_store_names,
@@ -597,17 +597,19 @@ def newest_first(folder, names):
 
 def _generation_report(job, project, shipment_reference, courier_warnings,
                        all_cartons, cartons, consignments, by_number, service, sender, csv_formats=None, ref_issues=None,
-                       collect=None):
+                       collect=None, pallets=None):
     """The job report on page 1 of the packing labels: job number, project, and what needs a look while preparing
     labels (draw_report_pages). Read before Generate saves the new addresses to the address book. collect:
-    _collect_lines(), the packs collected rather than sent (counted on their own, not as left out).
+    _collect_lines(), the packs collected rather than sent (counted on their own, not as left out). pallets:
+    pallet_summary(), the packs on a pallet, booked outside the courier CSV (also not left out).
     The spreadsheet's own checks aren't listed here: a job can have hundreds (one per merged address) and each is
     already on its pack's audit page, by row and store, and in the preview's To check."""
     def receiver(c):
         d = c['destination']
         return d['receiver'] + (f" (Attn {d['contact']})" if d.get('contact') else '')
-    collect = collect or []
-    left_out = [x for x in all_cartons if x not in cartons and not by_number[x['consignment']].get('collect')]
+    collect, pallets = collect or [], pallets or []
+    left_out = [x for x in all_cartons if x not in cartons and not by_number[x['consignment']].get('collect')
+                and not x.get('pallet')]
     try:
         new_addresses = [c for c in consignments if not ADDRESS_BOOK.at_address(c['destination'])]
     except Exception:
@@ -632,6 +634,11 @@ def _generation_report(job, project, shipment_reference, courier_warnings,
          'level': 'info', 'items': [f"{who} x{len(refs)}" for who, refs in by_installer.items()]},
         {'title': "Collected, not sent - no courier label by design", 'level': 'info',
          'items': [line['text'] + (f" ({line['detail']})" if line['detail'] else '') for line in collect]},
+        {'title': "Pallets - no courier CSV entry by design, book each pallet separately", 'level': 'info',
+         'items': [f"{p['name']} ({p['where']}): {p['labels']} pack{'s' if p['labels'] != 1 else ''} - "
+                   + ", ".join(f"{q['receiver']}{' (Attn ' + q['contact'] + ')' if q['contact'] else ''} x{q['labels']}"
+                               for q in p['people'])
+                   + (f" - rows {_row_ranges(p['rows'])}" if p['rows'] else '') for p in pallets]},
     ]
     facts = [("Packing labels", len(all_cartons)), ("Courier labels to come", len(cartons)), ("Consignments", len(consignments)),
              ("Installer packs", len(installers)),
@@ -643,6 +650,8 @@ def _generation_report(job, project, shipment_reference, courier_warnings,
     for line in collect:  # 'Kyle to collect: 6 labels'
         who, count = line['text'].rsplit(': ', 1)
         facts.insert(2, (who, count.split()[0]))
+    for p in reversed(pallets):  # 'PALLET 1: 5 packs'
+        facts.insert(2, (p['name'].title(), f"{p['labels']} pack{'s' if p['labels'] != 1 else ''}"))
     if left_out:
         facts.insert(2, ("Not in courier CSV", len(left_out), 'bad'))
     return {'title': "Packing Labels Only", 'job': job, 'project': project,
@@ -1020,8 +1029,9 @@ def stitch_page(project_name):
     info = {'packs': sum(1 for sl in slots if not sl['not_in_csv']),
             'boxed': sum(1 for sl in slots if sl['boxes'] > 1 and sl['box'] == 1),
             'with_code': sum(1 for pk in (p for ps in label_map.get('stores', {}).values() for p in ps) if pk.get('open360_code')),
-            'left_out': sum(1 for x in label_map.get('not_in_courier_csv') or [] if not x.get('collect')),
+            'left_out': sum(1 for x in label_map.get('not_in_courier_csv') or [] if not x.get('collect') and not x.get('pallet')),
             'collected': sum(1 for x in label_map.get('not_in_courier_csv') or [] if x.get('collect')),
+            'palleted': sum(1 for x in label_map.get('not_in_courier_csv') or [] if x.get('pallet')),
             'latest': stitched[0] if stitched else None, 'stitched': stitched, 'candidates': candidates,
             'matching': bool(session and not session.get('complete') and (session.get('unmatched') or session.get('waiting'))
                              and not session.get('finalised')),
@@ -3615,6 +3625,8 @@ def _distribution_page(mode):
                 # the page shows a typed name's colour straight away (script.js section 30, collectors.assign)
                 'collectors': _collectors_for_page(),
                 'collected': sum(1 for c in consignments if c['collection']['on']),
+                # Pallets (mark_pallets): the colours the page gives pallet 1, 2 … as they're grouped
+                'pallet_palette': PALLET_PALETTE,
                 'weights_json': json.dumps(weights),
                 'spec_gaps': any(x['spec_kind'] in ('unknown', 'incomplete') for x in cartons),
                 'unverified': sum(c['book'] == 'unverified' for c in consignments),
@@ -3793,8 +3805,12 @@ def _distribution_page(mode):
                     d = c['destination']
                     col = c['collection']
                     colour = colours.get(name_key(col['name'])) or (KYLE_COLOUR if not col['name'] else {})
-                    label_addresses[x['pack_key']] = {'address': one_line(d), 'receiver': d['receiver'], 'contact': d['contact'],
-                                                      'sent': not c.get('no_address') and not col['on'],
+                    # On a pallet, each pack is for its own person (the consignment shows its first pack's)
+                    who = x['pallet'] if x.get('pallet') else d
+                    label_addresses[x['pack_key']] = {'address': one_line(d), 'receiver': who['receiver'], 'contact': who['contact'],
+                                                      'sent': not c.get('no_address') and not col['on'] and not x.get('pallet'),
+                                                      # 'PALLET 1' and 'PACK 3 OF 5' in the pallet's colour (mark_pallets)
+                                                      'pallet': x.get('pallet'),
                                                       # 'KYLE TO COLLECT': collected, not sent (its courier region says so,
                                                       # filled with that person's colour)
                                                       'collect': collector_label(col['name']) if col['on'] else '',
@@ -3821,7 +3837,8 @@ def _distribution_page(mode):
                         tab_notes.setdefault(tab_of[key], []).append(issue)
                 report = _generation_report(reference, safe_project_name, shipment_reference, courier_warnings,
                                             all_cartons, cartons, consignments, by_number, fixed['service_code'], sender, csv_formats,
-                                            ref_issues, _collect_lines(collect_summary(all_consignments, combined_pack_groups)))
+                                            ref_issues, _collect_lines(collect_summary(all_consignments, combined_pack_groups)),
+                                            pallet_summary(all_consignments))
                 progress.stage("Drawing the packing labels", 20, 90)
                 with app_log.step(log, f"  packing labels PDF {output_pdf_name}"):
                     # Each tab's own item-box layout (its Customize Cell Layout), for every pack of that tab
@@ -3926,7 +3943,8 @@ def _distribution_page(mode):
             if horizontal_mode and os.path.exists(_signature_path(filepath)):
                 os.remove(_signature_path(filepath))
             log.info("Generate done in %.2fs: %s", time.perf_counter() - started, final_folder_name)
-            left_out = [x for x in all_cartons if x not in cartons and not x.get('collect')]  # collected: by design
+            # Collected or on a pallet: left out of the CSV by design
+            left_out = [x for x in all_cartons if x not in cartons and not x.get('collect') and not x.get('pallet')]
             summary = {'items': len(cartons), 'consignments': len(consignments), 'left_out': [
                 f"{x['item_reference']} ({x['packing_spec']}) - {x['store']}" for x in left_out]} if courier_mode else None
             # Job numbers in more than one pack (horizontal files): warned about on the Blueprint Previews, and again here

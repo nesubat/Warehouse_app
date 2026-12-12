@@ -404,6 +404,92 @@ def collection(dest, edit=None):
         return {'on': on, 'name': name, 'auto': False, 'suggested': named}
     auto_on = name_key(named) == KYLE
     return {'on': auto_on, 'name': named if auto_on else '', 'auto': auto_on, 'suggested': named}
+def _who_key(x):
+    """A pack's receiver and Attn as one comparison key: 'King Living Bondi' + 'John' is someone else than + 'Amy'."""
+    return (_norm(x.get('receiver')), _norm(x.get('contact')))
+
+
+def mark_pallets(consignments, cartons, edits):
+    """Packs going to one address for different people (receivers or Attn names) can go on one pallet, booked outside
+    the courier CSV. Each such set of consignments is a pallet set, offered in the preview ('Group as pallet'):
+      - one consignment whose packs are for 2 or more people (the address written alike, or merged across rows), or
+      - consignments whose addresses are one place written slightly differently (similar_addresses), for 2 or more
+        people between them. Only the same address: a consignment elsewhere never joins.
+    c['pallet_set'] = {'id', 'members': [{'number', 'id', 'receiver'}], 'people': [{'receiver', 'contact',
+    'labels'}], 'labels'} on each member (the same dict), else None.
+    The ones grouped (edit 'pallet': True) are a pallet: c['pallet'] = {'no', 'name': 'PALLET 1', 'colour', 'where'},
+    numbered in consignment order, each with a colour of its own (collectors.pallet_colour). Collect from warehouse
+    wins: a collected consignment is never on a pallet. Each carton on one gets x['pallet'] = {'no', 'name', 'colour',
+    'where', 'x', 'n', 'receiver', 'contact'}: 'PACK 3 OF 5', counted over the pallet's packs in label order (a '2 x' pack is one: both its
+    labels say 3)."""
+    from engine.addresses.collectors import pallet_colour
+    from engine.packing_labels.packing_label_generator import similar_addresses
+    for c in consignments:
+        c['pallet_set'], c['pallet'] = None, None
+    sets = []
+    for c in consignments:
+        if c.get('no_address'):
+            continue
+        text = one_line(c['destination'])
+        home = next((s for s in sets if any(similar_addresses(text, one_line(o['destination'])) for o in s)), None)
+        if home is None:
+            sets.append([c])
+        else:
+            home.append(c)
+    for n, members in enumerate(sets, 1):
+        packs = [x for c in members for x in c['cartons']]
+        people = {}
+        for x in packs:
+            person = people.setdefault(_who_key(x), {'receiver': x['receiver'], 'contact': x['contact'], 'labels': 0})
+            person['labels'] += 1
+        if len(people) < 2:
+            continue  # one person: an ordinary consignment (or a same-name merge, _receiver_groups)
+        found = {'id': f"pallet-set-{n}", 'labels': len(packs), 'people': list(people.values()),
+                 'members': [{'number': c['number'], 'id': c['id'], 'receiver': c['destination']['receiver']} for c in members]}
+        for c in members:
+            c['pallet_set'] = found
+    pallets = {}
+    for c in consignments:
+        found = c['pallet_set']
+        if not found or not (edits.get(c['id']) or {}).get('pallet') or (c.get('collection') or {}).get('on'):
+            continue
+        if found['id'] not in pallets:
+            no = len(pallets) + 1
+            d = c['destination']
+            pallets[found['id']] = {'no': no, 'name': f"PALLET {no}", 'colour': pallet_colour(no),
+                                    'where': ", ".join(p for p in (d['line1'] or d['line2'], d['suburb']) if p)}
+        c['pallet'] = pallets[found['id']]
+    pallet_of = {c['number']: c['pallet'] for c in consignments if c['pallet']}
+    on = {}
+    for x in cartons:  # label order
+        x['pallet'] = None
+        if x['consignment'] in pallet_of:
+            on.setdefault(pallet_of[x['consignment']]['no'], []).append(x)
+    for packs in on.values():
+        for i, x in enumerate(packs, 1):
+            # Who this pack is for: its label's pallet box names them (the address is the same for the whole pallet)
+            x['pallet'] = {**pallet_of[x['consignment']], 'x': i, 'n': len(packs), 'receiver': x['receiver'],
+                           'contact': x['contact']}
+
+
+def pallet_summary(consignments):
+    """The pallets of a job, in order: [{'no', 'name', 'colour', 'where', 'numbers' (consignments), 'labels',
+    'people': [{'receiver', 'contact', 'labels'}], 'rows'}] for the preview and the job report."""
+    out = {}
+    for c in consignments:
+        p = c.get('pallet')
+        if not p:
+            continue
+        row = out.setdefault(p['no'], {**p, 'numbers': [], 'labels': 0, 'people': {}, 'rows': []})
+        row['numbers'].append(c['number'])
+        for x in c['cartons']:
+            row['labels'] += 1
+            person = row['people'].setdefault(_who_key(x), {'receiver': x['receiver'], 'contact': x['contact'], 'labels': 0})
+            person['labels'] += 1
+            row['rows'] += x.get('excel_rows') or []
+    return [{**r, 'people': list(r['people'].values()), 'rows': sorted(set(r['rows']))} for _, r in sorted(out.items())]
+
+
 def collect_summary(consignments, pack_groups):
     """The packs collected rather than sent, by who collects: [{'who': 'Kyle to collect', 'labels': 6,
     'packs': [('Pack 1', 2), ('Pack 2', 4)], 'numbers': [3, 7]}] (packs: horizontal files, 'Tab 2 Pack 1' when more
@@ -615,7 +701,8 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
     postcode) and 'state_from' (the state put in, or None) for the preview's tag.
 
     Each consignment gets 'collection' (collection(): collected from the warehouse, by whom) and 'packages', its
-    boxes counted ('2 x OB…' is two)."""
+    boxes counted ('2 x OB…' is two), and 'pallet_set' / 'pallet' (mark_pallets: packs at one address for different
+    people, put on one pallet)."""
     edits, weights = edits or {}, weights or {}
     resolve_spec = resolve_spec or SpecStore(None).resolver()
     # A pack named after its street (no name in its address cell) takes the receiver the address book or an
@@ -684,6 +771,8 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
             'size_cm': size, 'weight_kg': weight, 'weight_default': spec['weight_kg'],
             'item_type': spec['item_type'], 'spec_kind': spec['kind'],
             'consignment': con['number'], 'first_in_consignment': not con['cartons'],
+            # Who this pack is for, its own (a consignment shows its first pack's): a pallet lists each of them
+            'receiver': final['receiver'] or store, 'contact': final.get('contact', ''),
         }
         con['cartons'].append(carton)
         cartons.append(carton)
@@ -699,6 +788,7 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
         c['collect'] = label_text(c['collection']['name']) if c['collection']['on'] else ''
         for x in c['cartons']:
             x['collect'] = c['collect']
+    mark_pallets(cons, cartons, edits)
     if skipped:
         warnings.append(f"No store / receiver name and no address, left out of the courier CSV: {'; '.join(skipped)}")
     def who(c):  # an installer with no name yet: by the store its packs are for
@@ -749,9 +839,10 @@ def dispatch_date(today=None):
 
 
 def sendable(consignments, cartons):
-    """The consignments (and their cartons) that have an address and aren't collected from the warehouse: the rest
-    are left out of the courier CSV, the label map and the address book."""
-    keep = [c for c in consignments if not c.get('no_address') and not (c.get('collection') or {}).get('on')]
+    """The consignments (and their cartons) that have an address, aren't collected from the warehouse and aren't on a
+    pallet (booked separately): the rest are left out of the courier CSV, the label map and the address book."""
+    keep = [c for c in consignments if not c.get('no_address') and not (c.get('collection') or {}).get('on')
+            and not c.get('pallet')]
     numbers = {c['number'] for c in keep}
     return keep, [x for x in cartons if x['consignment'] in numbers]
 
@@ -1034,8 +1125,10 @@ def write_label_map(path, cartons, consignments, reference, pdf_name, csv_name, 
             'box_pages': box_pages(x['pack_key']) or [p + 1 for p in page_info['pages'].get(x['pack_key'], [])][:1],
             'excel_rows': x['excel_rows'], 'job_numbers': x['job_numbers'],
             # Collected rather than sent ('KYLE TO COLLECT'): no courier label by design, not a missing address
-            'reason': f"collected: {x['collect']}" if x.get('collect') else 'no complete delivery address',
+            'reason': (f"collected: {x['collect']}" if x.get('collect') else
+                       f"on {x['pallet']['name'].lower()}: booked separately" if x.get('pallet') else 'no complete delivery address'),
             'collect': x.get('collect', ''),
+            'pallet': (x.get('pallet') or {}).get('name', ''),
         } for x in left_out],
     }
     with open(path, 'w', encoding='utf-8') as f:

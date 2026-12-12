@@ -1206,7 +1206,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         // What an edit carries over from before: the service picked, Keep separate (same-name groups) and the
         // Keep as is choices (they name the exact address they're for, so a changed address simply doesn't match)
-        const carried = (key) => Object.fromEntries(['service_code', 'separate', 'ref_keep', 'book_keep', 'no_fill', 'collect', 'collect_by']
+        const carried = (key) => Object.fromEntries(['service_code', 'separate', 'ref_keep', 'book_keep', 'no_fill', 'collect', 'collect_by', 'pallet']
             .filter((k) => edits[key] && k in edits[key] && (edits[key][k] || k === 'collect')).map((k) => [k, edits[key][k]]));
 
         row.querySelector('.pl-edit-save').addEventListener('click', () => {
@@ -1321,6 +1321,15 @@ document.addEventListener('DOMContentLoaded', function () {
             if (value) editOf(id).service_code = value; else if (edits[id]) delete edits[id].service_code;
             tidy(id);
         });
+    });
+
+    // Pallets (section 32): Group as pallet / Ungroup put 'pallet' in each consignment's edit
+    attachPallets({
+        on: (id) => !!(edits[id] && edits[id].pallet),
+        set(id, on) {
+            if (on) editOf(id).pallet = true; else if (edits[id]) delete edits[id].pallet;
+            tidy(id);
+        },
     });
 
     // Main service code: the default for rows left blank, and "Apply to shown" copies it into the visible rows
@@ -4708,3 +4717,83 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }));
 });
+
+// =========================================
+// 32. PALLETS (packing labels preview): packs at one address for different people, on one pallet
+// =========================================
+// The server finds each set (courier_export.mark_pallets), leaves a grouped one out of the courier CSV and draws its
+// labels. Here: Group as pallet / Ungroup, which consignments of a set go on it, and the pallets numbered as Generate
+// numbers them (by their lowest consignment number), each in its colour of collectors.PALLET_PALETTE, so the colour
+// seen here is the colour printed. A consignment collected from the warehouse is never on a pallet.
+function attachPallets({ on, set }) {
+    const bars = [...document.querySelectorAll('.pl-pallet-row')];
+    if (!bars.length) return;
+    let palette = [];
+    try { palette = JSON.parse(document.getElementById('pl-pallet-palette').dataset.palette) || []; } catch (e) { palette = []; }
+    const rowsOf = (bar) => [...document.querySelectorAll('.pl-con-row')].filter((r) => r.dataset.palletSet === bar.dataset.set);
+    const collected = (row) => { const box = row.querySelector('.pl-collect-check'); return !!(box && box.checked); };
+    const onPallet = (row) => on(row.dataset.id) && !collected(row);
+    const number = (row) => parseInt(row.dataset.number, 10) || 0;
+    bars.forEach((bar) => { bar.dataset.title = bar.querySelector('.pl-pallet-name').textContent.trim(); });
+
+    function paint() {
+        const grouped = bars.filter((bar) => rowsOf(bar).some(onPallet))
+            .sort((a, b) => Math.min(...rowsOf(a).filter(onPallet).map(number)) - Math.min(...rowsOf(b).filter(onPallet).map(number)));
+        bars.forEach((bar) => {
+            const n = grouped.indexOf(bar) + 1;  // 0: not grouped
+            const colour = n && palette.length ? palette[(n - 1) % palette.length] : null;
+            const name = n ? `PALLET ${n}` : '';
+            const paintOn = (el) => {
+                el.style.setProperty('--pallet-fill', colour ? colour.fill : '');
+                el.style.setProperty('--pallet-ink', colour ? colour.ink : '');
+            };
+            bar.classList.toggle('pl-pallet-on', !!n);
+            paintOn(bar);
+            bar.querySelector('.pl-pallet-name').textContent = n ? name : bar.dataset.title;
+            bar.querySelector('.pl-pallet-group').hidden = !!n;
+            bar.querySelector('.pl-pallet-ungroup').hidden = !n;
+            bar.querySelector('.pl-pallet-note').hidden = !n;
+            bar.querySelector('.pl-pallet-note-name').textContent = name;
+            rowsOf(bar).forEach((row) => {
+                const here = !!n && onPallet(row);
+                row.classList.toggle('pl-on-pallet', here);
+                paintOn(row);
+                const tag = row.querySelector('.pl-tag-pallet');
+                if (tag) { tag.hidden = !here; tag.textContent = here ? name : ''; }
+                const box = bar.querySelector(`.pl-pallet-member[value="${CSS.escape(row.dataset.id)}"]`);
+                if (box) {
+                    box.disabled = collected(row);
+                    if (n) box.checked = here;
+                }
+            });
+        });
+    }
+
+    bars.forEach((bar) => {
+        const members = () => {
+            const boxes = [...bar.querySelectorAll('.pl-pallet-member')];
+            const ticked = new Set(boxes.filter((b) => b.checked).map((b) => b.value));
+            return rowsOf(bar).filter((row) => !boxes.length || ticked.has(row.dataset.id));
+        };
+        bar.querySelector('.pl-pallet-group').addEventListener('click', () => {
+            members().filter((row) => !collected(row)).forEach((row) => set(row.dataset.id, true));
+            paint();
+        });
+        bar.querySelector('.pl-pallet-ungroup').addEventListener('click', () => {
+            rowsOf(bar).forEach((row) => set(row.dataset.id, false));
+            paint();
+        });
+        // Grouped: a tick takes a consignment on or off the pallet straight away; before that it only picks them
+        bar.querySelectorAll('.pl-pallet-member').forEach((box) => box.addEventListener('change', () => {
+            if (!bar.classList.contains('pl-pallet-on')) return;
+            set(box.value, box.checked);
+            paint();
+        }));
+        // Ticking Collect from warehouse takes a consignment off its pallet (collection wins)
+        rowsOf(bar).forEach((row) => {
+            const box = row.querySelector('.pl-collect-check');
+            if (box) box.addEventListener('change', paint);
+        });
+    });
+    paint();
+}

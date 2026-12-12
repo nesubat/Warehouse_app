@@ -1849,6 +1849,29 @@ The rule that every unit lands on exactly one label is enforced in `horizontal_d
 
 **After a fix** (section 25 `refresh`): the page moves on to the next consignment still to check (after it, else the first), not while a row is being edited; when the one just fixed was the last, the page stays where it is (it used to scroll up to the table's bar).
 
+### 10.33 Pallets for one address (`courier_export.mark_pallets`)
+
+Packs at one address for different people go on one pallet, booked outside the courier CSV.
+- **Sets** (`mark_pallets`, run at the end of `build_consignments`): consignments whose addresses are one place
+  (`similar_addresses`; written alike they're one consignment already) with 2 or more people between their packs. A
+  person is the pack's own receiver + Attn (`_who_key`; each carton keeps `receiver` / `contact`). `c['pallet_set']`
+  on every member, else None. Another address never joins.
+- **Grouped**: edit `'pallet': True` (script.js section 32, carried like `collect`). `c['pallet']` = `{'no', 'name',
+  'colour', 'where'}`, numbered by lowest consignment number; `x['pallet']` adds `x` / `n`, counted over the pallet's
+  packs in label order (a `2 x` pack is one pack). Collect from warehouse wins. `sendable` leaves pallets out of the
+  CSV, the label map's consignments and the address book; the label map lists them in `not_in_courier_csv` with
+  `'pallet': 'PALLET 1'`, which `packing_slots` treats like a collected pack (no courier label by design).
+- **Colours** (`collectors.PALLET_PALETTE`, `pallet_colour`): strong fills with white ink, none a yellow, light blue or
+  green and none in `PALETTE`, so a pallet is never taken for a collection.
+- **Labels** (`generate_packing_labels`, `addresses[pack]['pallet']`): the courier region filled in the pallet's colour
+  with `PALLET 1`, `PACK 3 OF 5` and the pack's own receiver and Attn (not the address: the pallet goes to one);
+  its Deliver to line is that pack's person too. The rest of the label (`BOX 1 OF 2`) as before.
+- **Report**: `pallet_summary()` -> "Pallets - no courier CSV entry by design" and a fact per pallet; not counted as
+  left out. Stitch Labels' page counts them as "on a pallet".
+- **Preview**: a `.pl-pallet-row` bar above the set's first consignment (people, packs, member ticks when the set is
+  several consignments), Group as pallet / Ungroup; rows get a PALLET tag and the colour (section 32 `paint`).
+- **Tests**: `tests/test_pallets.py`.
+
 ### 10.19 Back up & move data (`data_transfer.py`, `/data-transfer`)
 
 The `data` folder is git-ignored, so a fresh clone starts empty. Merge on a computer with nothing saved yet (no `packing_specs.json` / `courier_services.json`) takes the zip as it is, since merging into the starting lists would keep them and lose what's brought over; courier groups keep their ids (empty groups too, and `logo_removed`), logos are matched by group id then name and skipped when the group already shows the same picture, and each import's backup folder is unique. `export_zip(data_dir, book, chosen, services)` writes the chosen items (`ITEMS`: address_book, packing_specs, courier_services — the list plus every logo in use under `courier_logos/logo-<sha1>.png` in the zip, the `<group id>.png` ones too — export_details, service_usage, address_data_settings) and a `manifest.json` into one zip; the book through SQLite's backup, so it's consistent while in use. `/data-transfer/import` takes an upload, lists it (`describe_zip`; kept as `data/transfer_uploads/<token>.zip` for a day) and then `import_zip(data, {item: mode})`: the book is opened through `AddressBook` first (an older book's schema is brought up to date), then **merged** (entries matched on address + receiver + Attn keys: missing ones added, verified marks and Keep-as-is carried over, learned spellings added) or **replaced** (rows deleted and re-inserted, so the app's open connections stay valid and the search index follows through its triggers); packing specs merged by name or replaced; courier services merged (services missing here added, logos for groups that have none) or replaced (`ServiceStore.import_files`); settings replaced. `_backup` copies what's about to change to `data/backups/before-import-<time>/` first. The official address data isn't exported.
