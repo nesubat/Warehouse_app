@@ -1779,7 +1779,7 @@ holds Python while it works. 214 labels took 2-3 minutes; now about 16 s, with t
 - **Store names**: every reader (vertical, horizontal, Courier Import) calls `with_stores(issues, store_of)`, which puts
   the store of each row a problem names on it (`issue['stores'] = [[row, store]]`, from the store column; merged cells
   read as one). `issue_where()` writes it out: 'Row 11 Macpac Adelaide', 'Rows 11-13: Macpac Adelaide, Macpac Bondi …'.
-  The audit pages, the job report's Spreadsheet checks, the tab cards and To check (`group_issues`: 'Pack 1: row 11
+  The audit pages, the tab cards and To check (`group_issues`: 'Pack 1: row 11
   (Macpac Adelaide)') all show it.
 - **The consignment preview's problems not fixed before Generate** go on the audit pages too
   (`_unfixed_preview_problems` in app.py): no address, a suburb / state / postcode missing, no receiver name, the

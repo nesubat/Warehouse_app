@@ -286,6 +286,12 @@ def test_courier_labels_stitch_onto_their_packing_labels(client, files):
     result = stitch(str(folder), labelmap, [("courier.pdf", courier.tobytes())], str(out))
     assert not result["unmatched"] and len(result["placed"]) == len(refs)
     assert fitz.open(out).page_count >= len(refs)
+    # Pages counted plainly in both PDFs: the report goes in front, which made MuPDF restart the count after it
+    packing = folder / next(n for n in names if n.startswith("Packing Labels Only") and n.endswith(".pdf"))
+    for pdf in (packing, out):
+        doc = fitz.open(pdf)
+        assert "REPORT" in doc[0].get_text()
+        assert "PageLabels" not in doc.xref_object(doc.pdf_catalog()) and doc.get_page_labels() == [], pdf.name
 
 
 def test_packing_spec_box_has_no_pack_number_and_a_long_spec_still_fits(tmp_path):
@@ -537,6 +543,44 @@ def test_problems_name_the_store_on_their_row(tmp_path, monkeypatch):
                                add_dividers=False, notes=notes)
     audits = [p.get_text() for p in fitz.open(pdf) if "PACK AUDIT" in p.get_text()]
     assert any("Row 13 Carindale" in t for t in audits) and any("Row 15 Garden City" in t for t in audits)
+
+
+def test_labels_pdf_counts_pages_plainly_and_draws_each_page_in_one_piece(files, tmp_path):
+    """Pages put in front of others (the report) made MuPDF write page labels restarting after them: a viewer showed
+    "67 (70 of 193)". The saved PDF has none, and each page's drawing is one content stream, not one per text drawn."""
+    from engine.packing_labels.horizontal_labels import generate_horizontal_labels
+    from engine.packing_labels.packing_label_generator import save_for_print
+    final, sig, _ = files
+    groups, _, _, _ = read(final, sig=sig)
+    report = {'title': 'Packing Labels Only', 'job': 'J1', 'project': 'P', 'when': 'now', 'facts': [('Packs', '3')],
+              'sections': [{'title': 'Needs a look', 'level': 'warn', 'items': [f"Row {n}" for n in range(400)]}]}
+    pdf = tmp_path / "labels.pdf"
+    generate_horizontal_labels(groups, str(pdf), ['job_no', 'qty'], serials={k: g['serial'] for k, g in groups.items()},
+                               report=report)
+    doc = fitz.open(pdf)
+    assert "PageLabels" not in doc.xref_object(doc.pdf_catalog()) and doc.get_page_labels() == []
+    assert "REPORT" in doc[0].get_text() and "REPORT" not in doc[len(doc) - 1].get_text()
+    assert all(doc.xref_get_key(p.xref, "Contents")[0] == "xref" for p in doc)  # one stream, not an array of them
+    # Vertical files' packing labels: the report goes in front of labels already drawn
+    from engine.packing_labels.packing_label_generator import generate_packing_labels
+    vertical = tmp_path / "vertical.pdf"
+    group = {"pack_spec_name": "OB600100100", "store_name": "Chadstone", "receiver_name": "", "install": False,
+             "address_1": "1 Main St", "address_2": "", "suburb": "CHADSTONE", "state": "VIC", "postcode": "3148",
+             "country": "", "excel_rows": [2],
+             "items": [{"job_no": "J1-01", "qty": "1", "desc": "", "dimension": "", "material": "", "install": "",
+                        "notes": "", "thumbnails": []}]}
+    generate_packing_labels({f"g{n}": dict(group, excel_rows=[n]) for n in range(2, 8)}, str(vertical), report=report)
+    doc = fitz.open(vertical)
+    assert "REPORT" in doc[0].get_text() and len(doc) > 6
+    assert "PageLabels" not in doc.xref_object(doc.pdf_catalog()) and doc.get_page_labels() == []
+    # The case itself: pages put in front write page labels, which save_for_print leaves out
+    made = fitz.open()
+    for _ in range(3):
+        made.new_page()
+    made.new_page(pno=0).insert_text((50, 50), "front")
+    assert made.get_page_labels()
+    save_for_print(made, str(tmp_path / "front.pdf"))
+    assert fitz.open(tmp_path / "front.pdf").get_page_labels() == []
 
 
 def test_vertical_labels_get_a_pack_audit_page_per_tab(tmp_path):

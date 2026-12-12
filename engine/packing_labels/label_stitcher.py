@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pymupdf as fitz
 
 from engine.core import app_log, paths, progress
-from engine.packing_labels.packing_label_generator import _norm, draw_report_pages
+from engine.packing_labels.packing_label_generator import _norm, draw_report_pages, save_for_print
 # Rendering the courier labels lives in label_render (light enough for worker processes); render_label is used by
 # the matching page too
 from engine.packing_labels.label_render import DPI, render_label, text_angle, turn_for, compress_label, render_many  # noqa: F401
@@ -1030,10 +1030,10 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
     missing_pages = [{'slot': sl['slot'], 'store': sl['pack'].get('store', ''), 'not_in_csv': sl['slot'] in left_out,
                       'page': new_index[sl['page'] - 1] + 1 + report_pages if sl.get('page') and sl['page'] - 1 in new_index else None}
                      for sl in slots if sl['slot'] in set(plan['missing'])]
-    # garbage=1 drops what select() left out; each courier label is its own image, so there's nothing to merge and the
-    # duplicate search (garbage=3) only spent time comparing every label image with every other
+    # Each courier label is its own image, so there's nothing to merge: the duplicate search (garbage=3) only spent time
+    # comparing every label image with every other (save_for_print keeps garbage=1)
     progress.stage(f"Saving the Complete Labels PDF ({len(out)} pages)", 92, 99)
-    out.save(output_path, garbage=1, deflate=True)
+    save_for_print(out, output_path)
     out.close()
     for u in unmatched:
         u.pop('text', None)

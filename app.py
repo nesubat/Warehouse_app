@@ -25,7 +25,7 @@ from engine.core.core_math import job_series, JOB_NUMBER, unused_name, clean_fil
     free_name
 from engine.packing_sheets.subgroup_engine import execute_subgroups, SubgroupValidationError
 from engine.packing_labels.packing_label_generator import (_address_key, parse_packing_data, generate_packing_labels, PackCheckError, _norm, MAPPABLE_FIELDS,
-                                     group_issues, issue_where, issue_text, _row_ranges,
+                                     group_issues, issue_text, _row_ranges,
                                      detect_columns, header_columns, similar_addresses, cell_preview, label_title)
 from openpyxl.utils.cell import column_index_from_string, get_column_letter
 from engine.addresses.address_book import AddressBook, AddressBookError
@@ -595,12 +595,14 @@ def newest_first(folder, names):
     return sorted(names, key=lambda f: os.path.getmtime(os.path.join(folder, f)), reverse=True)
 
 
-def _generation_report(job, project, shipment_reference, sheet_warnings, courier_warnings,
+def _generation_report(job, project, shipment_reference, courier_warnings,
                        all_cartons, cartons, consignments, by_number, service, sender, csv_formats=None, ref_issues=None,
                        collect=None):
     """The job report on page 1 of the packing labels: job number, project, and what needs a look while preparing
     labels (draw_report_pages). Read before Generate saves the new addresses to the address book. collect:
-    _collect_lines(), the packs collected rather than sent (counted on their own, not as left out)."""
+    _collect_lines(), the packs collected rather than sent (counted on their own, not as left out).
+    The spreadsheet's own checks aren't listed here: a job can have hundreds (one per merged address) and each is
+    already on its pack's audit page, by row and store, and in the preview's To check."""
     def receiver(c):
         d = c['destination']
         return d['receiver'] + (f" (Attn {d['contact']})" if d.get('contact') else '')
@@ -626,10 +628,6 @@ def _generation_report(job, project, shipment_reference, sheet_warnings, courier
         {'title': "New to the address book - check before dispatch", 'level': 'warn',
          'items': [f"#{c['number']} {receiver(c)} - {one_line(c['destination'])}" for c in new_addresses]},
         {'title': "Courier checks", 'level': 'warn', 'items': [w for w in courier_warnings if not w.startswith(own)]},
-        {'title': "Spreadsheet checks", 'level': 'info',
-         'items': [", ".join(p for p in (issue_where(w), f"col {w['col']}" if w.get('col') else '') if p)
-                   + (": " if w.get('rows') or w.get('col') else '') + w.get('text', '')
-                   + (f" - {w['detail']}" if w.get('detail') else '') for w in sheet_warnings]},
         {'title': f"Going to installers - {len(installers)} pack{'s' if len(installers) != 1 else ''} labelled for the installer",
          'level': 'info', 'items': [f"{who} x{len(refs)}" for who, refs in by_installer.items()]},
         {'title': "Collected, not sent - no courier label by design", 'level': 'info',
@@ -3821,7 +3819,7 @@ def _distribution_page(mode):
                         pack_notes.setdefault((g['tab_no'], g['pack_no']), []).append(issue)
                     elif key in tab_of:
                         tab_notes.setdefault(tab_of[key], []).append(issue)
-                report = _generation_report(reference, safe_project_name, shipment_reference, sheet_warnings, courier_warnings,
+                report = _generation_report(reference, safe_project_name, shipment_reference, courier_warnings,
                                             all_cartons, cartons, consignments, by_number, fixed['service_code'], sender, csv_formats,
                                             ref_issues, _collect_lines(collect_summary(all_consignments, combined_pack_groups)))
                 progress.stage("Drawing the packing labels", 20, 90)

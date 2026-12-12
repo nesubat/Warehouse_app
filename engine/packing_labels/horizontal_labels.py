@@ -16,8 +16,8 @@ from collections import Counter
 
 import pymupdf as fitz
 
-from engine.packing_labels.packing_label_generator import generate_packing_labels, draw_report_pages, A4_W, A4_H, _latin, \
-    draw_audit_page
+from engine.packing_labels.packing_label_generator import generate_packing_labels, draw_report_pages, save_for_print, \
+    A4_W, A4_H, _latin, draw_audit_page
 from engine.label_shuffler.pdf_engine import build_divider_sheet
 from engine.packing_labels.horizontal_distribution import pack_blocks, pack_summary
 
@@ -83,7 +83,7 @@ def generate_horizontal_labels(pack_groups, output_pdf_path, attribute_order=Non
         out.select([base + x[1] if isinstance(x, tuple) else x for x in order])
         if on_progress:
             on_progress(0.95, 1, f"Saving the PDF in packing-sheet order ({len(order)} pages)")
-        out.save(output_pdf_path, garbage=1, deflate=True)  # garbage=1 drops what select() left out; images are shared already
+        save_for_print(out, output_pdf_path)
         out.close()
     finally:
         os.unlink(tmp.name)

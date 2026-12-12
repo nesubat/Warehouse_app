@@ -1222,6 +1222,20 @@ def _latin(text):
     return text.encode('latin-1', 'replace').decode('latin-1')
 
 
+def save_for_print(doc, path):
+    """Saves a labels PDF (packing labels, horizontal labels, Complete Labels) the way viewers and printers take it best:
+      - No page labels. MuPDF writes them when pages go in front of others (the report pages), restarting the count
+        after those pages, so a viewer showed "67 (70 of 193)" on page 70. Without them every viewer counts 1 to 193.
+      - Each page's drawing in one piece (clean): every text, box and barcode drawn adds a piece of its own, 20 to 60 a
+        page, where other PDFs have one; the page looks exactly the same.
+    garbage=1 drops what select() left out; artwork is shared already, so no search for duplicates."""
+    catalog = doc.pdf_catalog()
+    if doc.xref_get_key(catalog, "PageLabels")[0] != "null":
+        doc.xref_set_key(catalog, "PageLabels", "null")  # PyMuPDF writes the key as null: taken out of the catalog next
+        doc.update_object(catalog, doc.xref_object(catalog, compressed=True).replace("/PageLabels null", ""))
+    doc.save(path, garbage=1, deflate=True, clean=True)
+
+
 def draw_report_pages(doc, report, at=0):
     """Inserts the job report in front of the labels (A4 landscape), as many pages as it needs. Returns the count.
 
@@ -1652,7 +1666,7 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
         copies = {k: [[p + report_pages for p in box] for box in v] for k, v in copies.items()}
     if on_progress:
         on_progress(len(pack_groups), len(pack_groups), f"Saving the PDF ({len(doc)} pages)")
-    doc.save(output_pdf_path, garbage=1, deflate=True)  # artwork is shared already: no duplicate search needed
+    save_for_print(doc, output_pdf_path)
     doc.close()
     return {
         'pages': page_map,
