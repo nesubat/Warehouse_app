@@ -35,7 +35,6 @@ from engine.courier.packing_specs import SpecStore, parse_formula, likely_meant,
 from engine.courier.courier_import import read_allocation, scan_columns, mapping_fields, reference_in_sheets, PACK_FIELD, \
     FIELD_NAMES as IMPORT_FIELD_NAMES
 from engine.addresses import address_reference
-from engine.addresses.cloud_sync import CloudSync, SyncError
 from engine.addresses.collectors import (KYLE_COLOUR, PALETTE, STANDARD, CLIENT_COLOUR, RESERVED, name_key,
                                          label_text as collector_label)
 from engine.core import data_transfer
@@ -172,13 +171,6 @@ def _help_url(url):
         url = f"https://{url}"
     return url if re.match(r'https?://[^\s"<>]+$', url, re.I) else ''
 
-
-# The shared address book (cloud_sync.py, docs/CENTRAL_ADDRESS_BOOK.md): on when .env has its address and key. It
-# reads ADDRESS_BOOK each time, so tests that swap the book swap it here too
-SYNC = CloudSync(lambda: ADDRESS_BOOK, os.environ.get('WAREHOUSE_SYNC_URL'), os.environ.get('WAREHOUSE_SYNC_KEY'),
-                 os.path.join(BASE_DIR, 'data', 'sync_settings.json'))
-if not SYNC.configured:
-    log_app.info("Shared address book: off - no WAREHOUSE_SYNC_URL / WAREHOUSE_SYNC_KEY in .env")
 
 HELP_URL = _help_url(os.environ.get('WAREHOUSE_HELP_URL'))
 # Said once at start (terminal and Logs page): whether the Help link is on, and why not. Never the address itself
@@ -2642,7 +2634,10 @@ def _check_against_book(consignments, edits, book_options=None):
                     saved = [e['contact'] for e in same_receiver if e['contact']]
                     c['book_note'] = (f"New Attn for this address{' (saved: ' + ', '.join(saved[:3]) + ')' if saved else ''}. "
                                       f"It will be added to the address book on Generate.")
-            elif c['edited'] or edits.get(c['id'], {}).get('checked'):
+            # An address typed or changed counts as checked; turning ATL on or off (the button under the receiver)
+            # doesn't check the address, so a new one stays flagged
+            elif (c['edited'] and any(d.get(k) != c['original'].get(k) for k in EDITABLE_FIELDS)) \
+                    or edits.get(c['id'], {}).get('checked'):
                 c['book'] = 'checked'
         except Exception as e:
             log_book.exception("Address book check failed for #%s: %s", c.get('number'), e)
@@ -2771,38 +2766,7 @@ def packing_specs_page():
 
 @app.route('/address-book')
 def address_book_page():
-    return render_template('address_book.html', total=ADDRESS_BOOK.count(), collectors=ADDRESS_BOOK.collectors(),
-                           shared=SYNC.configured, shared_name=SYNC.user_name() if SYNC.configured else '')
-
-
-# ---------- the shared address book (cloud_sync.py) ----------
-# Status is read-only; the name and Sync now are POSTs, guarded by same_origin_only.
-
-@app.route('/api/shared-book/status')
-def api_shared_book_status():
-    try:
-        return SYNC.status()
-    except Exception as e:
-        log_book.warning("Shared address book status: %s", e)
-        return {'configured': SYNC.configured, 'error': str(e)}
-
-
-@app.route('/api/shared-book/name', methods=['POST'])
-def api_shared_book_name():
-    try:
-        name = SYNC.set_user_name((request.get_json(silent=True) or {}).get('name'))
-    except ValueError as e:
-        return {'error': str(e)}, 400
-    return {'user_name': name}
-
-
-@app.route('/api/shared-book/sync', methods=['POST'])
-def api_shared_book_sync():
-    try:
-        done = SYNC.sync_now()
-    except SyncError as e:
-        return {'error': str(e), **SYNC.status()}, 502
-    return {**done, **SYNC.status()}
+    return render_template('address_book.html', total=ADDRESS_BOOK.count(), collectors=ADDRESS_BOOK.collectors())
 
 
 @app.route('/api/collectors/delete', methods=['POST'])
@@ -3517,9 +3481,6 @@ def _distribution_page(mode):
 
     # Action: Update Previews
     if 'preview' in request.form:
-        # The shared address book's latest, if the last pull is over a minute old: a few seconds at most, then the
-        # preview goes on with this computer's copy
-        SYNC.pull_if_stale()
         log.info("Preview %s: tabs %s", filename, selected_tabs)
         started = time.perf_counter()
         # The upload may be open in Excel (the Open button): changes not saved yet are saved first, so the preview
@@ -4057,9 +4018,6 @@ if __name__ == '__main__':
     # The Flask debugger runs any code typed into its error page: only on request (set WAREHOUSE_DEBUG=1), never in
     # the .exe, and never reachable from another computer (no host= here: 127.0.0.1 only)
     debug = os.environ.get('WAREHOUSE_DEBUG') == '1' and not getattr(sys, 'frozen', False)
-    # The shared address book syncs in the background (only in the server, not the debug watcher)
-    if not debug or os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
-        SYNC.start()
     app.run(debug=debug, port=PORT)
 
     

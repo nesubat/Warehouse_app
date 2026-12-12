@@ -504,7 +504,11 @@
                                 <a class="pl-map" href="https://www.google.com/maps/search/?api=1&amp;query={{ [d.receiver, d.line1, d.line2, d.suburb, d.state, d.postcode, {'AU': 'Australia', 'NZ': 'New Zealand'}.get((d.country or 'AU')|upper, d.country)]|select|join(', ')|urlencode }}"
                                    target="_blank" rel="noopener noreferrer" title="Search Google Maps for this receiver and address (opens a new tab)">📍 Map</a>
                                 <div class="issue-detail pl-show-contact">{% if d.contact %}Attn {{ d.contact }}{% endif %}</div>
-                                <span class="pl-courier-tag pl-show-atl"{% if not d.authority_to_leave %} hidden{% endif %}>ATL</span>
+                                {# Authority to leave, on or off in one click (script.js section 11); the ✏️ editor's tick box shows the same #}
+                                {% set atl = d.authority_to_leave %}
+                                <button type="button" class="pl-atl" aria-pressed="{{ 'true' if atl else 'false' }}"
+                                        aria-label="Authority to leave for consignment {{ c.number }}"
+                                        title="{{ 'Authority to leave: on. The courier may leave it without a signature. Click to turn it off.' if atl else 'Authority to leave: off. Someone signs for it. Click to let the courier leave it without a signature.' }}"><span class="pl-atl-switch" aria-hidden="true"></span><span class="pl-atl-text">ATL</span></button>
                                 <span class="pl-courier-tag pl-tag-edited"{% if not c.edited or c.edit_source in ('book', 'official') %} hidden{% endif %}>Edited</span>
                                 <span class="pl-courier-tag pl-tag-filled" title="{{ c.filled }}. Use ✏️ → Reset to Excel to undo."{% if c.edit_source != 'official' %} hidden{% endif %}>Postcode filled</span>
                                 <span class="pl-courier-tag pl-tag-book" title="Filled in from the address book. Use ✏️ → Reset to Excel to undo."{% if c.edit_source != 'book' %} hidden{% endif %}>Address book</span>

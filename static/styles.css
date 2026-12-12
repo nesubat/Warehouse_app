@@ -2257,20 +2257,19 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-map { margin-left: 6px; font-size: 12px; font-weight: 600; color: #2980b9; text-decoration: none; white-space: nowrap; }
 .pl-page .pl-map:hover, .pl-page .pl-map:focus-visible { text-decoration: underline; }
 
-/* The shared address book's bar (Address Book page, script.js section 31) */
-.ab-page .sb-bar { margin: 0 0 16px; padding: 10px 14px; border: 1px solid #d6eaf8; border-left: 4px solid #3498db; border-radius: 6px; background: #f4f9fd; }
-.ab-page .sb-bar.sb-problem { border-color: #f5d7a1; border-left-color: #e67e22; background: #fff8ec; }
-.ab-page .sb-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.ab-page .sb-title { font-weight: 700; color: #2c3e50; }
-.ab-page .sb-state { flex: 1; color: #5d6d7e; font-size: 13px; }
-.ab-page .sb-name { margin-top: 10px; }
-.ab-page .sb-name label { display: block; font-weight: 600; font-size: 13px; color: #2c3e50; margin-bottom: 6px; }
-.ab-page .sb-hint { font-weight: 400; color: #7f8c8d; }
-.ab-page .sb-name-row { display: flex; gap: 8px; flex-wrap: wrap; }
-.ab-page .sb-name-row input { flex: 0 1 280px; padding: 8px 10px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; }
-.ab-page .sb-user { margin: 8px 0 0; font-size: 13px; color: #5d6d7e; }
-.ab-page .sb-link { border: 0; background: none; padding: 0; color: #2980b9; font: inherit; text-decoration: underline; cursor: pointer; }
-
 /* The State filter's courier areas (Flash-NSW, StarTrack FPP) above its states */
 .pl-page .pl-xf-group { padding: 6px 8px 2px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #95a5a6; }
 .pl-page .pl-xf .pl-xf-area span:first-of-type { color: #1f6391; font-weight: 600; }
+
+/* ATL under the receiver (script.js section 11): a small switch, grey when off, green when on */
+.pl-page .pl-atl { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; padding: 2px 8px 2px 4px; border: 1px solid #d5dbdf; border-radius: 999px; background: #fff; color: #7f8c8d; font: inherit; font-size: 11px; font-weight: 600; line-height: 1.4; cursor: pointer; transition: border-color .15s ease, background-color .15s ease, color .15s ease; }
+.pl-page .pl-atl:hover { border-color: #95a5a6; color: #2c3e50; }
+.pl-page .pl-atl:focus-visible { outline: 2px solid #3498db; outline-offset: 1px; }
+.pl-page .pl-atl-switch { position: relative; width: 22px; height: 12px; border-radius: 999px; background: #d5dbdf; transition: background-color .15s ease; }
+.pl-page .pl-atl-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 1px 1px rgba(0, 0, 0, .2); transition: transform .15s ease; }
+.pl-page .pl-atl[aria-pressed="true"] { border-color: #1abc9c; background: #e8f8f5; color: #16a085; }
+.pl-page .pl-atl[aria-pressed="true"]:hover { border-color: #16a085; }
+.pl-page .pl-atl[aria-pressed="true"] .pl-atl-switch { background: #1abc9c; }
+.pl-page .pl-atl[aria-pressed="true"] .pl-atl-switch::after { transform: translateX(10px); }
+.pl-page .pl-collected .pl-atl { display: none; }  /* collected: nothing is left anywhere */
+@media (prefers-reduced-motion: reduce) { .pl-page .pl-atl, .pl-page .pl-atl-switch, .pl-page .pl-atl-switch::after { transition: none; } }

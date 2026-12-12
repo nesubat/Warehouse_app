@@ -1114,12 +1114,20 @@ document.addEventListener('DOMContentLoaded', function () {
     const editOf = (id) => (edits[id] = edits[id] || {});
     const tidy = (id) => { if (edits[id] && !Object.keys(edits[id]).length) delete edits[id]; save(); };
 
+    // The ATL button under the receiver: on (green, switch to the right) or off (grey); the colour says which
+    function showAtl(row, on) {
+        const b = row.querySelector('.pl-atl');
+        if (!b) return;
+        b.setAttribute('aria-pressed', String(on));
+        b.title = on ? 'Authority to leave: on. The courier may leave it without a signature. Click to turn it off.'
+                     : 'Authority to leave: off. Someone signs for it. Click to let the courier leave it without a signature.';
+    }
     function show(row, d) {
         row.querySelector('.pl-show-receiver').textContent = d.receiver;
         const map = row.querySelector('.pl-map');
         if (map) map.href = mapsUrl(d);  // follows the address as it's edited
         row.querySelector('.pl-show-contact').textContent = d.contact ? 'Attn ' + d.contact : '';
-        row.querySelector('.pl-show-atl').hidden = !d.authority_to_leave;
+        showAtl(row, !!d.authority_to_leave);
         const country = (d.country || 'AU').toUpperCase();
         renderAddressParts(row.querySelector('.pl-show-address'), d);
         row.dataset.missing = row.classList.contains('pl-collected') ? '' : missingParts(d).join(',');  // collected: no address needed
@@ -1166,6 +1174,28 @@ document.addEventListener('DOMContentLoaded', function () {
             unfolds.forEach((x) => { x.inert = !on; });
         }
         const close = () => setEditing(false);
+
+        // ATL in one click, without opening ✏️: an edit like the editor's tick box (it goes with Update Previews and
+        // Generate, and the editor opens showing it). Back to the file's own value: nothing kept for it.
+        row.querySelector('.pl-atl').addEventListener('click', () => {
+            const on = !current().authority_to_leave;
+            editOf(id).authority_to_leave = on;
+            // Nothing differs from the file any more (ATL back to its value, an address saved as it was): the edit's
+            // copy of the address goes too, so the row isn't shown as edited after Update Previews
+            const now = current();
+            if (ADDRESS.every((k) => (now[k] || '') === (original[k] || '')) && !!now.authority_to_leave === !!original.authority_to_leave) {
+                ADDRESS.concat('authority_to_leave').forEach((k) => { delete edits[id][k]; });
+            }
+            tidy(id);
+            const d = current();
+            showAtl(row, !!d.authority_to_leave);
+            // "Edited" says the row differs from the file, as after ✏️ Save (an address-book or official fill keeps its own tag)
+            const source = edits[id] && edits[id].source;
+            if (source !== 'book' && source !== 'official') {
+                row.querySelector('.pl-tag-edited').hidden = !(ADDRESS.some((k) => (d[k] || '') !== (original[k] || '')) ||
+                                                               !!d.authority_to_leave !== !!original.authority_to_leave);
+            }
+        });
 
         row.querySelector('.pl-edit-btn').addEventListener('click', () => {
             if (editing()) { close(); return; }
@@ -1341,7 +1371,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // The text a row shows: not the ✏️ editor's labels, other receivers' saved addresses offered as options, or
     // anything hidden, so a search (and "Apply to N shown") finds the consignments it names and no others
     // A drop-down (the service) shows only what's chosen, not its whole list
-    const SEARCH_SKIP = '.pl-editor, .pl-book-opts, .pl-ref, [hidden], select, .pl-collect-toggle, .pl-collect-new, .pl-map';
+    const SEARCH_SKIP = '.pl-editor, .pl-book-opts, .pl-ref, [hidden], select, .pl-collect-toggle, .pl-collect-new, .pl-map, .pl-atl[aria-pressed="false"]';
     function searchText(row) {
         const parts = [];
         const shown = (el) => {
@@ -1716,9 +1746,6 @@ document.addEventListener('DOMContentLoaded', function () {
         needsBtn.setAttribute('aria-pressed', String(needsOnly));
         load(true);
     });
-
-    // Sync now brought changes from the shared address book (section 31): the list shows them, unless one is being edited
-    document.addEventListener('ab-reload', () => { if (!body.querySelector('.ab-edit-row')) load(true); });
 
     async function load(reset) {
         if (reset) offset = 0;
@@ -3724,14 +3751,14 @@ document.addEventListener('DOMContentLoaded', function () {
             summary.append(' · ', done);
         }
         progress = { left: toCheck.size, total: ever.size };
-        // The consignment just fixed has nothing left: on to the next one still to check (after it, else the first),
-        // or to the table's bar when it was the last. Not while something is being typed in a row.
+        // The consignment just fixed has nothing left: on to the next one still to check (after it, else the first).
+        // When it was the last, the page stays where it is (it used to jump up to the table's bar). Not while something
+        // is being typed in a row.
         if (acted && !toCheck.has(acted) && Date.now() - actedAt < 6000 && !document.querySelector('.pl-con-row.pl-editing')) {
             const order = rows.filter((r) => toCheck.has(r) && !r.hidden);
             const next = order.find((r) => acted.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) || order[0];
             acted = null;
             if (next) goTo(next);
-            else if (bar) bar.scrollIntoView({ block: 'center', behavior: 'smooth' });
         }
         panel.classList.toggle('pl-issues-urgent', tiers.fix.length > 0);
         panel.hidden = !list.children.length;
@@ -4680,66 +4707,4 @@ document.addEventListener('DOMContentLoaded', function () {
             status.textContent = e.message;
         }
     }));
-});
-
-// =========================================
-// 31. THE SHARED ADDRESS BOOK (Address Book page): status, your name, Sync now
-// =========================================
-// The app syncs on its own in the background (cloud_sync.py); this shows how it's going and asks once for the name
-// every change is shared with. Status text from the server goes in with textContent only.
-document.addEventListener('DOMContentLoaded', function () {
-    const box = document.getElementById('shared-book');
-    if (!box) return;
-    const stateEl = document.getElementById('sb-state');
-    const form = document.getElementById('sb-name');
-    const input = document.getElementById('sb-name-input');
-    const userLine = box.querySelector('.sb-user');
-    const userName = document.getElementById('sb-user');
-    const now = document.getElementById('sb-now');
-    const ago = (t) => {
-        if (!t) return 'never';
-        const s = Math.max(0, Math.round(Date.now() / 1000 - t));
-        return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
-    };
-    function show(st) {
-        const waiting = (st.waiting || 0) + (st.waiting_spellings || 0);
-        const parts = [`Last pulled ${ago(st.last_pull)}`, `pushed ${ago(st.last_push)}`];
-        if (waiting) parts.push(`${waiting} change${waiting === 1 ? '' : 's'} waiting to go up`);
-        stateEl.textContent = st.error ? `⚠ ${st.error}` : `✓ ${parts.join(' · ')}`;
-        box.classList.toggle('sb-problem', !!st.error);
-    }
-    async function refresh() {
-        try { show(await (await fetch(box.dataset.status)).json()); } catch (e) { /* the page still works */ }
-    }
-    form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const r = await fetch(box.dataset.name, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                                  body: JSON.stringify({ name: input.value }) });
-        const data = await r.json().catch(() => ({}));
-        if (!r.ok) { stateEl.textContent = `⚠ ${data.error || 'Not saved.'}`; return; }
-        userName.textContent = data.user_name;
-        form.hidden = true;
-        userLine.hidden = false;
-        now.click();  // what waited for a name goes up now
-    });
-    document.getElementById('sb-change').addEventListener('click', () => { form.hidden = false; userLine.hidden = true; input.focus(); });
-    now.addEventListener('click', async () => {
-        now.disabled = true;
-        stateEl.textContent = 'Syncing…';
-        try {
-            const r = await fetch(box.dataset.sync, { method: 'POST' });
-            const data = await r.json().catch(() => ({}));
-            show(data);
-            if (r.ok && (data.pulled || data.pushed)) {
-                stateEl.textContent += ` · ${data.pushed || 0} up, ${data.pulled || 0} down`;
-                document.dispatchEvent(new CustomEvent('ab-reload'));
-            }
-        } catch (e) {
-            stateEl.textContent = '⚠ Sync failed: check the connection.';
-        } finally {
-            now.disabled = false;
-        }
-    });
-    refresh();
-    setInterval(refresh, 30000);
 });

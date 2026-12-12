@@ -67,7 +67,7 @@ CREATE TRIGGER IF NOT EXISTS addresses_ad AFTER DELETE ON addresses BEGIN
     INSERT INTO addresses_fts(addresses_fts, rowid, receiver, contact, line1, line2, suburb, state, postcode)
     VALUES ('delete', old.id, old.receiver, old.contact, old.line1, old.line2, old.suburb, old.state, old.postcode);
 END;
-CREATE TRIGGER IF NOT EXISTS addresses_au AFTER UPDATE OF receiver, contact, line1, line2, suburb, state, postcode ON addresses BEGIN
+CREATE TRIGGER IF NOT EXISTS addresses_au AFTER UPDATE ON addresses BEGIN
     INSERT INTO addresses_fts(addresses_fts, rowid, receiver, contact, line1, line2, suburb, state, postcode)
     VALUES ('delete', old.id, old.receiver, old.contact, old.line1, old.line2, old.suburb, old.state, old.postcode);
     INSERT INTO addresses_fts(rowid, receiver, contact, line1, line2, suburb, state, postcode)
@@ -165,7 +165,7 @@ class AddressBook:
                 if column not in have:
                     db.execute(f"ALTER TABLE addresses ADD COLUMN {column} {kind}")
         self._add_contact_key()
-        self._sync_setup()
+        self._drop_sync_leftovers()
         with self._connect() as db:
             self._pad_short_postcodes(db)
             # Suburbs are kept in capitals; entries saved before that are upper-cased (matching ignores case,
@@ -219,70 +219,41 @@ class AddressBook:
         finally:
             db.execute("PRAGMA foreign_keys=ON")
 
-    def _sync_setup(self):
-        """What the shared address book needs (cloud_sync.py), added to any book:
-          gid         the entry's id in every computer's book and the shared one (made here for entries without one)
-          dirty       changed here and not pushed yet; changed_at: when (the latest change wins between computers)
-          tombstones  entries deleted on this computer: a pull doesn't bring them back (deleting is local only)
-          sync_quiet  a row while a pull writes, so the triggers don't take those writes for changes made here
-        The triggers flag only real changes: a Generate re-saving an address as it was isn't one, or every Generate
-        would push old copies over newer ones from other computers."""
+    # What a shared address book (since dropped) added to the books of computers that tried it
+    _SYNC_TRIGGERS = ('addresses_sync_ins', 'addresses_sync_upd', 'addresses_sync_del', 'aliases_sync_ins', 'aliases_sync_upd')
+    _SYNC_TABLES = ('sync_quiet', 'sync_state', 'tombstones')
+    _SYNC_COLUMNS = (('addresses', ('gid', 'dirty', 'changed_at')), ('aliases', ('dirty', 'changed_at')))
+
+    def _drop_sync_leftovers(self):
+        """Takes a book that ran the shared address book trial back to how every other book is: its change-tracking
+        triggers, tables, indexes and columns removed, and the search index's update trigger as it was. A book that
+        never had them is left alone."""
         db = self._connect()
-        have = {c[1] for c in db.execute("PRAGMA table_info(addresses)")}
-        alias_cols = {c[1] for c in db.execute("PRAGMA table_info(aliases)")}
-        now_sql = "((julianday('now') - 2440587.5) * 86400.0)"
-        watched = ('receiver', 'contact', 'line1', 'line2', 'suburb', 'state', 'postcode', 'country', 'authority_to_leave',
-                   'verified_at')
-        changed = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in watched)
-        # The search index's update trigger: only when a searched field changes. The sync columns change in triggers
-        # of their own, and a search update fired from those (before the index has the new row) corrupts the index
+        objects = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
         au = db.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'addresses_au'").fetchone()
-        if au and 'UPDATE OF' not in au[0]:
-            with db:
-                db.execute("DROP TRIGGER addresses_au")
-                db.executescript(SCHEMA[SCHEMA.index("CREATE TRIGGER IF NOT EXISTS addresses_au"):SCHEMA.index("END;", SCHEMA.index(
-                    "CREATE TRIGGER IF NOT EXISTS addresses_au")) + 4])
+        narrowed = bool(au and 'UPDATE OF' in au[0])
+        columns = {t: [c for c in cols if c in {r[1] for r in db.execute(f"PRAGMA table_info({t})")}]
+                   for t, cols in self._SYNC_COLUMNS}
+        if not (narrowed or objects & set(self._SYNC_TRIGGERS + self._SYNC_TABLES) or any(columns.values())):
+            return
         with db:
-            for column, kind in (('gid', 'TEXT'), ('dirty', 'INTEGER NOT NULL DEFAULT 0'), ('changed_at', 'REAL')):
-                if column not in have:
-                    db.execute(f"ALTER TABLE addresses ADD COLUMN {column} {kind}")
-            for column, kind in (('dirty', 'INTEGER NOT NULL DEFAULT 0'), ('changed_at', 'REAL')):
-                if column not in alias_cols:
-                    db.execute(f"ALTER TABLE aliases ADD COLUMN {column} {kind}")
-            if 'dirty' not in alias_cols:  # spellings learned before syncing existed: shared on the first push
-                db.execute(f"UPDATE aliases SET dirty = 1, changed_at = {now_sql}")
-            # Entries from before syncing: each gets its id, and goes up on the first push (the first sync merges
-            # every computer's book into the shared one: matching entries become one)
-            db.execute("UPDATE addresses SET gid = lower(hex(randomblob(16))), dirty = 1, "
-                       "changed_at = COALESCE(changed_at, updated_at, created_at) WHERE gid IS NULL")
-            db.executescript(f"""
-                CREATE UNIQUE INDEX IF NOT EXISTS addresses_gid ON addresses (gid);
-                CREATE INDEX IF NOT EXISTS addresses_dirty ON addresses (dirty) WHERE dirty = 1;
-                CREATE TABLE IF NOT EXISTS sync_quiet (on_ INTEGER);
-                CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT);
-                CREATE TABLE IF NOT EXISTS tombstones (gid TEXT PRIMARY KEY, deleted_at REAL NOT NULL);
-                CREATE TRIGGER IF NOT EXISTS addresses_sync_ins AFTER INSERT ON addresses
-                    WHEN NOT EXISTS (SELECT 1 FROM sync_quiet) BEGIN
-                    UPDATE addresses SET gid = COALESCE(NEW.gid, lower(hex(randomblob(16)))), dirty = 1,
-                        changed_at = {now_sql} WHERE id = NEW.id;
-                END;
-                CREATE TRIGGER IF NOT EXISTS addresses_sync_upd AFTER UPDATE ON addresses
-                    WHEN NOT EXISTS (SELECT 1 FROM sync_quiet) AND ({changed}) BEGIN
-                    UPDATE addresses SET dirty = 1, changed_at = {now_sql} WHERE id = NEW.id;
-                END;
-                CREATE TRIGGER IF NOT EXISTS addresses_sync_del AFTER DELETE ON addresses
-                    WHEN NOT EXISTS (SELECT 1 FROM sync_quiet) AND OLD.gid IS NOT NULL BEGIN
-                    INSERT OR REPLACE INTO tombstones (gid, deleted_at) VALUES (OLD.gid, {now_sql});
-                END;
-                CREATE TRIGGER IF NOT EXISTS aliases_sync_ins AFTER INSERT ON aliases
-                    WHEN NOT EXISTS (SELECT 1 FROM sync_quiet) BEGIN
-                    UPDATE aliases SET dirty = 1, changed_at = {now_sql} WHERE source_key = NEW.source_key;
-                END;
-                CREATE TRIGGER IF NOT EXISTS aliases_sync_upd AFTER UPDATE OF address_id ON aliases
-                    WHEN NOT EXISTS (SELECT 1 FROM sync_quiet) AND OLD.address_id IS NOT NEW.address_id BEGIN
-                    UPDATE aliases SET dirty = 1, changed_at = {now_sql} WHERE source_key = NEW.source_key;
-                END;
-            """)
+            for name in self._SYNC_TRIGGERS:
+                db.execute(f"DROP TRIGGER IF EXISTS {name}")
+            for name in ('addresses_gid', 'addresses_dirty'):
+                db.execute(f"DROP INDEX IF EXISTS {name}")
+            for name in self._SYNC_TABLES:
+                db.execute(f"DROP TABLE IF EXISTS {name}")
+            if narrowed:
+                db.execute("DROP TRIGGER addresses_au")
+                at = SCHEMA.index("CREATE TRIGGER IF NOT EXISTS addresses_au")
+                db.execute(SCHEMA[at:SCHEMA.index("END;", at) + 4])
+        for table, cols in columns.items():
+            for column in cols:
+                try:
+                    with db:
+                        db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+                except sqlite3.OperationalError:
+                    pass  # SQLite before 3.35 can't drop a column: it stays, unused and harmless
 
     @staticmethod
     def _pad_short_postcodes(db):
@@ -530,7 +501,7 @@ class AddressBook:
         """[{'name', 'key', 'fill', 'ink', 'use_count', 'last_used_at'}], Kyle first, then the most used."""
         rows = self._connect().execute(
             "SELECT * FROM collectors ORDER BY name_key != ?, use_count DESC, name", (KYLE,)).fetchall()
-        # Colours go into the pages' styles: only '#RRGGBB' ever leaves here (a hand-edited or synced row can't inject)
+        # Colours go into the pages' styles: only '#RRGGBB' ever leaves here (a hand-edited row can't inject)
         safe = lambda v, d: v.upper() if HEX.match(str(v or '').upper()) else d  # noqa: E731
         return [{'name': r['name'], 'key': r['name_key'], 'fill': safe(r['fill'], '#D5DBDF'), 'ink': safe(r['ink'], '#1C2B33'),
                  'use_count': r['use_count'], 'last_used_at': r['last_used_at']} for r in rows]

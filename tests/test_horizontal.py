@@ -1606,6 +1606,16 @@ def test_the_state_filter_offers_flash_nsw_by_postcode(client, files):
     assert 'data-postcode="3214"' in preview  # each row's postcode, for the filter
 
 
+def test_the_atl_button_says_atl_and_its_colour_says_on_or_off(client, files):
+    final, sig, _ = files
+    _, preview = _preview_page(client, final, sig)
+    # Under each receiver: the word is just "ATL"; on or off is aria-pressed (green or grey, styles.css)
+    buttons = re.findall(r'<button type="button" class="pl-atl" aria-pressed="(true|false)".*?</button>', preview, re.S)
+    assert buttons and set(buttons) <= {'true', 'false'}
+    assert '<span class="pl-atl-text">ATL</span>' in preview
+    assert 'ATL on' not in preview and 'ATL off' not in preview
+
+
 def test_keep_lists_an_address_without_a_postcode_and_generate_merges_what_the_page_merged(client, tmp_path, monkeypatch):
     """One store at two addresses, one without a postcode: the Keep list offers both (that one marked), so it's never
     an empty box. Merge into one is done on the page (no preview); the edits it makes go with Generate, which makes
