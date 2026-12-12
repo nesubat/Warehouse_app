@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 {% from '_nav.html' import nav with context %}
+{% from '_open_excel.html' import open_excel %}
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -71,9 +72,13 @@
         {% endif %}
 
         {% if not done %}
-        <form method="POST" enctype="multipart/form-data" class="acr-form">
+        <form method="POST" enctype="multipart/form-data" class="acr-form" id="acr-form">
             {% if filename %}
-            <p class="cs-source">📄 <strong>{{ source_name }}</strong></p>
+            <p class="cs-source">📄 <strong>{{ source_name }}</strong>
+                {% if file_note %}<span class="acr-muted">· read the version saved {{ file_note.saved_at }}{% if file_note.excel == 'saved' %} (your changes in Excel were saved first){% endif %}</span>{% endif %}</p>
+            {% if file_note and file_note.excel == 'busy' %}<p class="cs-warn" role="alert">⚠️ It's open in Excel in the middle of editing a cell, so your latest changes couldn't be saved: press Enter (or Esc) in Excel, then Update Previews again.</p>{% endif %}
+            {% if file_note and file_note.excel == 'protected' %}<p class="cs-warn" role="alert">⚠️ It's open in Excel in Protected View: click Enable Editing there to change it.</p>{% endif %}
+            <p class="pl-preview-hint">To change the file: 📂 Open Excel (bottom right), edit and save it, then 🔄 Update Previews.</p>
             {% if sheets and sheets|length > 1 %}
             {# Picking a tab reads it straight away (script.js section 33); the button does the same without scripts #}
             <div class="acr-tab-pick">
@@ -135,6 +140,7 @@
             <button type="submit" name="generate" value="1" class="btn-generate pl-submit">🏷️ Generate {{ total }} ACR label{{ '' if total == 1 else 's' }}</button>
             {% endif %}
         </form>
+        {% if filename %}{{ open_excel(filename, preview_form='acr-form') }}{% endif %}
         {% endif %}
     </div>
     <script src="{{ url_for('static', filename='script.js') }}"></script>

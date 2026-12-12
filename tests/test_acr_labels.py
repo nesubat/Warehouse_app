@@ -84,6 +84,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "PROJECTS_FOLDER", str(tmp_path / "projects"))
     monkeypatch.setitem(app_module.app.config, "UPLOAD_FOLDER", str(tmp_path / "projects"))
     monkeypatch.setattr(app_module, "VIEW_FOLDER", str(tmp_path / "data" / "page_views"))
+    for name in ("close_if_open_elsewhere", "save_if_open_elsewhere"):  # Excel-only helpers
+        monkeypatch.setattr(app_module, name, lambda *a, **k: None)
     os.makedirs(tmp_path / "projects", exist_ok=True)
     return app_module.app.test_client(), tmp_path / "projects"
 
@@ -176,3 +178,41 @@ def test_the_tab_laid_out_for_acr_is_picked_and_another_tab_keeps_the_page(clien
     html = c.post('/acr-labels', data={'filename': upload, 'sheet': 'ACR', 'preview': '1'},
                   follow_redirects=True).get_data(as_text=True)
     assert '21 labels' in html
+
+
+def test_a_quantity_merged_over_the_group_is_said_once_under_the_artwork(sample, tmp_path):
+    data = read_acr(str(sample))
+    assert {g['acr']: g['shared_qty'] for g in data['groups']} == {'2345': False, '5000': False, '6000': False,
+                                                                   '7000': True, '8000': False}
+    generate_acr_labels(data, str(tmp_path / 'acr.pdf'))
+    page = next(p for p in fitz.open(tmp_path / 'acr.pdf') if 'ACR SKU: 7000' in p.get_text())
+    text = page.get_text()
+    assert text.count('Qty:') == 1 and 'Qty: 1' in text  # once for G and H, not under each
+    rects = [page.get_image_rects(i[0])[0] for i in page.get_images()]
+    qty = page.search_for('Qty: 1')[0]
+    assert all(qty.x0 > r.x1 for r in rects)  # turned sideways: 'below the artwork' is to its right on the page
+    other = fitz.open(tmp_path / 'acr.pdf')[0]  # 2345: quantities of their own, one under each column
+    assert other.get_text().count('Qty:') == 3
+
+
+def test_the_page_has_open_excel_and_update_previews_and_generate_closes_excel(client, sample, monkeypatch):
+    import app as app_module
+    c, projects = client
+    calls = []
+    monkeypatch.setattr(app_module, "save_if_open_elsewhere", lambda p: calls.append(('save', os.path.basename(p))) or None)
+    monkeypatch.setattr(app_module, "close_if_open_elsewhere", lambda p: calls.append(('close', os.path.basename(p))))
+    with open(sample, 'rb') as f:
+        html = c.post('/acr-labels', data={'excel_file': (f, 'acr.xlsx'), 'preview': '1'},
+                      content_type='multipart/form-data', follow_redirects=True).get_data(as_text=True)
+    upload = next(f for f in os.listdir(projects) if f.startswith('acr_'))
+    assert f'/open_upload/{upload}' in html and 'form="acr-form" name="preview"' in html and 'id="acr-form"' in html
+    assert 'read the version saved' in html
+    c.post('/acr-labels', data={'filename': upload, 'generate': '1'}, follow_redirects=True)
+    assert ('save', upload) in calls and ('close', upload) in calls  # saved, then closed before it moves
+    monkeypatch.setattr(app_module, "save_if_open_elsewhere", lambda p: 'busy')
+    with open(sample, 'rb') as f:
+        c.post('/acr-labels', data={'excel_file': (f, 'acr.xlsx'), 'preview': '1'},
+               content_type='multipart/form-data', follow_redirects=True)
+    upload = next(f for f in os.listdir(projects) if f.startswith('acr_') and os.path.isfile(projects / f))
+    html = c.post('/acr-labels', data={'filename': upload, 'generate': '1'}, follow_redirects=True).get_data(as_text=True)
+    assert 'in the middle of editing a cell' in html and upload in os.listdir(projects)  # nothing made, file kept

@@ -94,7 +94,8 @@ Generate Labels has two groups: **Packing labels** (above) and **ACR labels**, l
 *   **A column on its own:** one label per unit (`Qty: 1`): Job N, size, description, Item No, the artwork in colour, then the ACR SKU under it, and Qty.
 *   **Quantities with a unit:** `7 sets` makes 7 labels of `Qty: 1 set` (Bulk Y: one of `7 sets`). A part amount (`2.5`) is one label of it all, listed to check. Blank, `Remaining` or 0: no labels, counted in a folded "columns with no labels" line (open it to see which).
 *   **ACR code merged across columns:** one label carries them all, side by side as in the sheet (turned sideways on the page), the ACR SKU across the bottom. The group's smallest quantity is how many labels: B 6, C 12, D 24 → 6 labels of B 1, C 2, D 4. A quantity that doesn't split evenly is spread out (10 over 6: 2, 2, 2, 2, 1, 1) and listed to check; the labels are still made.
-*   **Bulk Y:** one label with the whole quantity. **Quantity merged across columns:** that quantity for each.
+*   **Bulk Y:** one label with the whole quantity. **Quantity merged across a group's columns:** that quantity for each, said once on the label (Qty under the artwork, above the ACR SKU), as a shared job number is.
+*   **📂 Open Excel / 🔄 Update Previews** (bottom right, as on the other pages): change the file in Excel and read it again; changes not saved yet are saved first, and Generate closes the Excel window before the file moves into the project.
 *   **Tabs:** the first tab laid out for ACR labels is read on upload; picking another tab reads it at once, and a tab that isn't for ACR labels only says so (the file stays, pick again).
 *   **Page numbers** small at each label's bottom right; a preview lists every group and its labels before Generate; **Open in Cut & Stack** prints several to an A4 / A3 sheet.
 

@@ -1902,7 +1902,10 @@ every column's quantity; else the smallest quantity is the number of labels and 
 them (uneven: a note in `warnings`, never an error). Pictures come from `extract_rich_value_images` and floating pictures
 (`_floating_image_cell`), in the Artwork row. `generate_acr_labels(data, out)` draws each distinct label once
 (`_single`: the acrlabelszebra skill's layout, the ACR SKU moved under the artwork; `_design`: a group's columns side
-by side on a landscape page, the ACR SKU across the bottom) and puts
+by side on a landscape page, the ACR SKU across the bottom; `shared_qty`: one quantity cell merged over all the
+group's columns, so one Qty line above the ACR SKU instead of one per column). The page has the Open Excel / Update
+Previews bar (`_open_excel.html`, form `acr-form`); each read saves the open Excel copy first (`save_if_open_elsewhere`)
+and Generate closes it (`close_if_open_elsewhere`) and puts
 it on a 4.09 x 5.71" portrait page per label (a group's turned 90 degrees), with `n/total` small at the bottom right.
 The page (app.py `acr_labels_page`): upload (kept as `projects/acr_<time>_<name>`), `acr_tabs` (the tabs, and the
 first laid out for ACR labels, from column A only) picks the tab; a tab that isn't for ACR labels is an error on the

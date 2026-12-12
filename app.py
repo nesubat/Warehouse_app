@@ -3470,6 +3470,11 @@ def acr_labels_page():
         path = _acr_upload(request.form)
         context['filename'] = os.path.basename(path)
         context['source_name'] = re.sub(r'^acr_\d{6}_\d{6}_', '', context['filename'])
+        # Open in Excel (the Open Excel button) with changes not saved yet: saved first, so Update Previews and
+        # Generate read what's in Excel; the page says which saved version it read
+        excel = save_if_open_elsewhere(path)
+        context['file_note'] = {'saved_at': datetime.fromtimestamp(os.path.getmtime(path)).strftime('%d/%m/%Y %H:%M:%S'),
+                                'excel': excel}
         # The tab asked for, else the first one laid out for ACR labels. Whatever happens next, the page keeps the
         # file and its tabs, so another tab can be picked (a tab that isn't for ACR labels only says so)
         sheets, ready = acr_tabs(path)
@@ -3485,6 +3490,10 @@ def acr_labels_page():
                        no_labels=data['no_labels'], total=sum(len(g['labels']) for g in data['groups']))
         if 'generate' not in request.form:
             return _show('acr_labels.html', **context)
+        if excel == 'busy':
+            raise AcrError(f"{context['source_name']} is open in Excel in the middle of editing a cell, so it can't be "
+                           f"saved. Press Enter (or Esc) in Excel, then Update Previews and Generate again.")
+        close_if_open_elsewhere(path)  # it moves into the project folder: Excel would hold it
         jobs = [x['job'] for g in data['groups'] for x in g['columns'] if x['job']]
         job = job_series(jobs[0]) if jobs else ''
         name = clean_file_name(_project_name(request.form.get('project_name'), os.path.splitext(context['source_name'])[0]))

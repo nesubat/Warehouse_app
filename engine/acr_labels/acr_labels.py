@@ -150,6 +150,7 @@ def read_acr(path, sheet=None):
         amount, unit = _quantity(value(rows['qty'], c)) or (None, '')
         return {'col': c, 'letter': get_column_letter(c), 'job': get('job'), 'size': get('size'), 'desc': get('desc'),
                 'item': get('item'), 'acr': get('acr'), 'qty_text': get('qty'), 'qty': amount, 'unit': unit,
+                'qty_cell': merged.get((rows['qty'], c), (rows['qty'], c)),
                 'bulk': get('bulk').lower() in ('y', 'yes'), 'art': art(c)}
 
     groups, warnings, no_labels, c = [], [], [], 2
@@ -205,7 +206,10 @@ def _plan(cols, warnings, no_labels):
         if x['qty'] and not x['desc']:
             notes.append(f"column {x['letter']}: no description")
     warnings += [f"{where}: {n}" for n in notes]
-    return {'acr': acr, 'where': where, 'columns': cols, 'bulk': bulk, 'labels': labels, 'notes': notes}
+    # One quantity cell merged over all the group's columns: one Qty line for the label, not one per column
+    shared = len(cols) > 1 and all(x['qty'] is not None for x in cols) and len({x['qty_cell'] for x in cols}) == 1
+    return {'acr': acr, 'where': where, 'columns': cols, 'bulk': bulk, 'labels': labels, 'notes': notes,
+            'shared_qty': shared}
 
 
 # ---------- drawing ----------
@@ -257,8 +261,9 @@ def _image(page, rect, data, xrefs):
         pass  # a picture PyMuPDF can't read: the space stays blank
 
 
-def _block(page, x0, x1, y0, y1, x, qty, xrefs, show_job=True, big=False):
-    """One column of the sheet as a block: job, size, description, item number, artwork, quantity."""
+def _block(page, x0, x1, y0, y1, x, qty, xrefs, show_job=True, big=False, show_qty=True):
+    """One column of the sheet as a block: job, size, description, item number, artwork, quantity (unless the label
+    says it once for all its columns: show_qty=False)."""
     w = x1 - x0
     head = 16 if big else 11
     body = 13 if big else 9.5
@@ -270,7 +275,7 @@ def _block(page, x0, x1, y0, y1, x, qty, xrefs, show_job=True, big=False):
     lines += [(t, 'helv', s) for t, s in _wrap(x['desc'], 'helv', body, w)] if x['desc'] else []
     if x['item']:
         lines.append((f"Item No: {x['item']}", 'hebo', _fit(f"Item No: {x['item']}", 'hebo', body, w)))
-    qty_size = 22 if big else 15
+    qty_size = (22 if big else 15) if show_qty else 0
     text_h = sum(s * 1.2 for _, _, s in lines)
     gap = 8 if big else 5
     art_h = max(20, (y1 - y0) - text_h - qty_size * 1.3 - 2 * gap)
@@ -281,8 +286,9 @@ def _block(page, x0, x1, y0, y1, x, qty, xrefs, show_job=True, big=False):
     art_w = w * (0.65 if big else 0.9)
     _image(page, fitz.Rect(x0 + (w - art_w) / 2, y + gap, x0 + (w + art_w) / 2, y + gap + art_h), x['art'], xrefs)
     y += gap + art_h + gap
-    _centred(page, [(f"Qty: {qty_text(qty, x['unit'])}", 'hebo', _fit(f"Qty: {qty_text(qty, x['unit'])}", 'hebo', qty_size, w))],
-             x0, x1, y)
+    if show_qty:
+        _centred(page, [(f"Qty: {qty_text(qty, x['unit'])}", 'hebo', _fit(f"Qty: {qty_text(qty, x['unit'])}", 'hebo', qty_size, w))],
+                 x0, x1, y)
 
 
 def _single(doc, group, x, qty, xrefs):
@@ -329,9 +335,16 @@ def _design(doc, group, label, xrefs):
     page = doc.new_page(width=LABEL_H, height=LABEL_W)  # landscape: the columns side by side
     jobs = {x['job'] for x in cols if x['job']}
     wide = LABEL_H - 2 * MARGIN
-    # The job at the top when they share one; the ACR SKU at the bottom, under the columns' artwork
+    # The job at the top when they share one; under the columns' artwork, the quantity when one merged cell gives it
+    # for all of them (as the job: said once), then the ACR SKU
     head = [(f"Job N: {next(iter(jobs))}", 'hebo', _fit(f"Job N: {next(iter(jobs))}", 'hebo', 16, wide))] if len(jobs) == 1 else []
-    foot = [(f"ACR SKU: {group['acr']}", 'hebo', _fit(f"ACR SKU: {group['acr']}", 'hebo', 16, wide))] if group['acr'] else []
+    shared = group.get('shared_qty')
+    foot = []
+    if shared:
+        text = f"Qty: {qty_text(label[cols[0]['letter']], cols[0]['unit'])}"
+        foot.append((text, 'hebo', _fit(text, 'hebo', 18, wide)))
+    if group['acr']:
+        foot.append((f"ACR SKU: {group['acr']}", 'hebo', _fit(f"ACR SKU: {group['acr']}", 'hebo', 16, wide)))
     y = _centred(page, head, MARGIN, LABEL_H - MARGIN, MARGIN - 2)
     foot_h = sum(s * 1.2 for _, _, s in foot)
     bottom = LABEL_W - MARGIN - 8 - foot_h
@@ -346,7 +359,8 @@ def _design(doc, group, label, xrefs):
             x0 = MARGIN + i * col_w
             if i:
                 page.draw_line((x0, top + 4), (x0, top + row_h - 4), color=(0.6, 0.6, 0.6), width=0.5)
-            _block(page, x0 + 4, x0 + col_w - 4, top, top + row_h, x, label[x['letter']], xrefs, show_job=len(jobs) != 1)
+            _block(page, x0 + 4, x0 + col_w - 4, top, top + row_h, x, label[x['letter']], xrefs, show_job=len(jobs) != 1,
+                   show_qty=not shared)
     return page
 
 

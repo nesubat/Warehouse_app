@@ -2350,3 +2350,6 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .acr-page .acr-sheet:focus-visible { outline: 2px solid #3498db; outline-offset: 1px; }
 .acr-page .acr-skipped { margin: 10px 0; padding: 8px 12px; border: 1px solid #d5dbdf; border-radius: 6px; background: #f8f9f9; font-size: 13px; }
 .acr-page .acr-skipped summary { color: #5d6d7e; font-weight: 600; cursor: pointer; }
+
+/* ACR labels: a warning about the file open in Excel */
+.acr-page .cs-warn { color: #9a6700; font-weight: 600; }
