@@ -47,17 +47,61 @@ def _text(value):
 
 
 def _quantity(value):
-    """A whole number of units, or None ('Remaining', blank)."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return int(value) if float(value).is_integer() and value >= 0 else None
-    m = re.fullmatch(r'\s*(\d+)\s*', str(value or ''))
-    return int(m.group(1)) if m else None
+    """(amount, unit) of a quantity cell, or None for no labels (blank, 'Remaining', 0): 12 -> (12, ''), '7 sets' ->
+    (7, 'sets'), '2.5' -> (2.5, ''). A whole amount is an int."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        amount, unit = value, ''
+    else:
+        m = re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*([A-Za-z][A-Za-z .]*)?\s*', str(value or ''))
+        if not m:
+            return None
+        amount, unit = float(m.group(1)), " ".join((m.group(2) or '').split()).rstrip('.')
+    if amount <= 0:
+        return None
+    return (int(amount) if float(amount).is_integer() else amount), unit
+
+
+def _one(unit):
+    """A unit for one of it: 'sets' -> 'set', 'boxes' -> 'box', 'pcs' -> 'pc', 'batteries' -> 'battery'."""
+    low = unit.lower()
+    if low.endswith('ies') and len(unit) > 3:
+        return unit[:-3] + ('Y' if unit.isupper() else 'y')
+    if low.endswith(('xes', 'ches', 'shes', 'sses')):
+        return unit[:-2]
+    if low.endswith('s') and not low.endswith('ss') and len(unit) > 1:
+        return unit[:-1]
+    return unit
+
+
+def qty_text(amount, unit=''):
+    """What a label's Qty line says: '1', '7 sets', '1 set', '2.5 m'."""
+    number = f"{amount:g}" if isinstance(amount, float) else str(amount)
+    return f"{number} {_one(unit) if amount == 1 else unit}".strip()
+
+
+def acr_tabs(path):
+    """(the file's tab names, the first tab laid out for ACR labels or None): column A naming an ACR Code and a
+    Quantity row. Only column A is read, lightly, so a big file's tabs are listed in a moment."""
+    wb = openpyxl.load_workbook(path, read_only=True)
+    try:
+        ready = None
+        for ws in wb.worksheets:
+            labels = [_text(r[0]).lower() for r in ws.iter_rows(min_col=1, max_col=1, max_row=80, values_only=True) if r]
+            if all(any(re.search(ROW_PATTERNS[f], label) for label in labels if label) for f in NEEDED):
+                ready = ws.title
+                break
+        return list(wb.sheetnames), ready
+    finally:
+        wb.close()
 
 
 def read_acr(path, sheet=None):
-    """The file's items and groups: {'sheet', 'sheets', 'rows': {field: row}, 'groups': [...], 'warnings': [...]}.
-    Each group: {'acr', 'columns': [{'col', 'letter', 'job', 'size', 'desc', 'item', 'qty', 'art'}], 'bulk',
-    'labels': [{letter: qty}], 'notes': [...]}, in column order."""
+    """The file's items and groups: {'sheet', 'sheets', 'rows': {field: row}, 'groups': [...], 'warnings': [...],
+    'no_labels': [...]}. Each group: {'acr', 'columns': [{'col', 'letter', 'job', 'size', 'desc', 'item', 'qty',
+    'unit', 'art'}], 'bulk', 'labels': [{letter: qty}], 'notes': [...]}, in column order. no_labels: the columns left
+    without a label on purpose (a blank quantity, 'Remaining', 0), shown folded away, not as warnings."""
     wb = openpyxl.load_workbook(path)
     try:
         ws = wb[sheet] if sheet else wb.active
@@ -103,11 +147,12 @@ def read_acr(path, sheet=None):
 
     def column(c):
         get = lambda f: _text(value(rows[f], c)) if f in rows else ''  # noqa: E731
+        amount, unit = _quantity(value(rows['qty'], c)) or (None, '')
         return {'col': c, 'letter': get_column_letter(c), 'job': get('job'), 'size': get('size'), 'desc': get('desc'),
-                'item': get('item'), 'acr': get('acr'), 'qty_text': get('qty'),
-                'qty': _quantity(value(rows['qty'], c)), 'bulk': get('bulk').lower() in ('y', 'yes'), 'art': art(c)}
+                'item': get('item'), 'acr': get('acr'), 'qty_text': get('qty'), 'qty': amount, 'unit': unit,
+                'bulk': get('bulk').lower() in ('y', 'yes'), 'art': art(c)}
 
-    groups, warnings, c = [], [], 2
+    groups, warnings, no_labels, c = [], [], [], 2
     while c <= ws.max_column:
         last = spans.get((rows['acr'], c), c)
         cols = [column(x) for x in range(c, last + 1)]
@@ -115,28 +160,35 @@ def read_acr(path, sheet=None):
         cols = [x for x in cols if x['acr'] or x['job'] or x['item']]
         if not cols:
             continue
-        groups.append(_plan(cols, warnings))
+        groups.append(_plan(cols, warnings, no_labels))
     if not groups:
         raise AcrError("No item columns found: from column B on, each item needs its ACR code or job number.")
-    return {'sheet': ws.title, 'sheets': wb.sheetnames, 'rows': rows, 'groups': groups, 'warnings': warnings}
+    return {'sheet': ws.title, 'sheets': wb.sheetnames, 'rows': rows, 'groups': groups, 'warnings': warnings,
+            'no_labels': no_labels}
 
 
-def _plan(cols, warnings):
-    """One group's labels: [{letter: qty}] (see the module's rules), with its notes added to warnings."""
+def _plan(cols, warnings, no_labels):
+    """One group's labels: [{letter: qty}] (see the module's rules), with its notes added to warnings and the columns
+    left without a label on purpose to no_labels."""
     acr = next((x['acr'] for x in cols if x['acr']), '')
     where = f"ACR {acr or '(no code)'} ({cols[0]['letter']}{'-' + cols[-1]['letter'] if len(cols) > 1 else ''})"
     notes = []
     for x in cols:
         if x['qty'] is None:
-            notes.append(f"column {x['letter']}: quantity '{x['qty_text'] or 'blank'}' isn't a number - no labels for it")
+            no_labels.append(f"Column {x['letter']} (ACR {acr or '-'}{', ' + x['desc'] if x['desc'] else ''}): "
+                             f"quantity {repr(x['qty_text']) if x['qty_text'] else 'blank'}")
     counted = [x for x in cols if x['qty']]
     bulk = any(x['bulk'] for x in cols)
     if bulk and not all(x['bulk'] for x in cols):
         notes.append("Bulk is Y on only some of its columns - treated as bulk")
     labels = []
+    parts = [x for x in counted if isinstance(x['qty'], float)]
     if counted:
-        if bulk:
+        if bulk or parts:
+            # A part quantity (2.5) can't be split into labels of one: the whole amount on one label
             labels = [{x['letter']: x['qty'] for x in counted}]
+            for x in parts if not bulk else []:
+                notes.append(f"column {x['letter']}: {qty_text(x['qty'], x['unit'])} isn't a whole number - one label of it all")
         else:
             n = min(x['qty'] for x in counted)
             share = {}
@@ -144,8 +196,8 @@ def _plan(cols, warnings):
                 base, extra = divmod(x['qty'], n)
                 share[x['letter']] = [base + (1 if i < extra else 0) for i in range(n)]
                 if extra:
-                    notes.append(f"column {x['letter']}: {x['qty']} doesn't split evenly over {n} labels - "
-                                 f"{', '.join(map(str, share[x['letter']]))}")
+                    notes.append(f"column {x['letter']}: {qty_text(x['qty'], x['unit'])} doesn't split evenly over {n} "
+                                 f"labels - {', '.join(map(str, share[x['letter']]))}")
             labels = [{letter: q[i] for letter, q in share.items()} for i in range(n)]
     for x in cols:
         if x['qty'] and not x['art']:
@@ -229,16 +281,18 @@ def _block(page, x0, x1, y0, y1, x, qty, xrefs, show_job=True, big=False):
     art_w = w * (0.65 if big else 0.9)
     _image(page, fitz.Rect(x0 + (w - art_w) / 2, y + gap, x0 + (w + art_w) / 2, y + gap + art_h), x['art'], xrefs)
     y += gap + art_h + gap
-    _centred(page, [(f"Qty: {qty}", 'hebo', qty_size)], x0, x1, y)
+    _centred(page, [(f"Qty: {qty_text(qty, x['unit'])}", 'hebo', _fit(f"Qty: {qty_text(qty, x['unit'])}", 'hebo', qty_size, w))],
+             x0, x1, y)
 
 
 def _single(doc, group, x, qty, xrefs):
     """A column on its own, as the acrlabelszebra skill draws it, everything centred and the block centred down the
-    label: Job N, ACR SKU (bold), size, description (wrapped), Item No (bold), the artwork (65% wide, up to 2.2"
-    tall; blank space when there's none), Qty (bold)."""
+    label: Job N (bold), size, description (wrapped), Item No (bold), the artwork (65% wide, up to 2.2" tall; blank
+    space when there's none), then the ACR SKU (bold, under the artwork) and Qty (bold)."""
     page = doc.new_page(width=LABEL_W, height=LABEL_H)
     w = LABEL_W - 2 * MARGIN
-    lines = [(t, 'hebo', _fit(t, 'hebo', 18, w)) for t in (f"Job N: {x['job']}", f"ACR SKU: {group['acr']}")]
+    lines = [(f"Job N: {x['job']}", 'hebo', _fit(f"Job N: {x['job']}", 'hebo', 18, w))]
+    acr = [(f"ACR SKU: {group['acr']}", 'hebo', _fit(f"ACR SKU: {group['acr']}", 'hebo', 18, w))] if group['acr'] else []
     if x['size']:
         lines.append((x['size'], 'helv', _fit(x['size'], 'helv', 14, w)))
     if x['desc']:
@@ -257,10 +311,13 @@ def _single(doc, group, x, qty, xrefs):
     else:
         art_h = 1.2 * INCH
     text_h = sum(s * 1.2 for _, _, s in lines)
-    block = text_h + gap + art_h + gap + qty_size * 1.2
+    acr_h = sum(s * 1.2 for _, _, s in acr)
+    block = text_h + gap + art_h + gap + acr_h + qty_size * 1.2
     y = _centred(page, lines, MARGIN, LABEL_W - MARGIN, (LABEL_H - block) / 2)
     _image(page, fitz.Rect((LABEL_W - art_w) / 2, y + gap, (LABEL_W + art_w) / 2, y + gap + art_h), x['art'], xrefs)
-    _centred(page, [(f"Qty: {qty}", 'hebo', qty_size)], MARGIN, LABEL_W - MARGIN, y + gap + art_h + gap)
+    y = _centred(page, acr, MARGIN, LABEL_W - MARGIN, y + gap + art_h + gap)
+    text = f"Qty: {qty_text(qty, x['unit'])}"
+    _centred(page, [(text, 'hebo', _fit(text, 'hebo', qty_size, w))], MARGIN, LABEL_W - MARGIN, y)
     return page
 
 
@@ -271,11 +328,17 @@ def _design(doc, group, label, xrefs):
         return _single(doc, group, cols[0], label[cols[0]['letter']], xrefs)
     page = doc.new_page(width=LABEL_H, height=LABEL_W)  # landscape: the columns side by side
     jobs = {x['job'] for x in cols if x['job']}
-    head = f"ACR SKU: {group['acr']}" + (f"   Job N: {next(iter(jobs))}" if len(jobs) == 1 else '')
-    y = _centred(page, [(head, 'hebo', _fit(head, 'hebo', 16, LABEL_H - 2 * MARGIN))], MARGIN, LABEL_H - MARGIN, MARGIN - 2)
+    wide = LABEL_H - 2 * MARGIN
+    # The job at the top when they share one; the ACR SKU at the bottom, under the columns' artwork
+    head = [(f"Job N: {next(iter(jobs))}", 'hebo', _fit(f"Job N: {next(iter(jobs))}", 'hebo', 16, wide))] if len(jobs) == 1 else []
+    foot = [(f"ACR SKU: {group['acr']}", 'hebo', _fit(f"ACR SKU: {group['acr']}", 'hebo', 16, wide))] if group['acr'] else []
+    y = _centred(page, head, MARGIN, LABEL_H - MARGIN, MARGIN - 2)
+    foot_h = sum(s * 1.2 for _, _, s in foot)
+    bottom = LABEL_W - MARGIN - 8 - foot_h
+    _centred(page, foot, MARGIN, LABEL_H - MARGIN, bottom)
     per_row = min(PER_ROW, len(cols))
     rows = [cols[i:i + per_row] for i in range(0, len(cols), per_row)]
-    row_h = (LABEL_W - MARGIN - 8 - (y + 4)) / len(rows)
+    row_h = (bottom - 4 - (y + 4)) / len(rows)
     for r, row in enumerate(rows):
         col_w = (LABEL_H - 2 * MARGIN) / per_row
         top = y + 4 + r * row_h

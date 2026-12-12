@@ -91,16 +91,19 @@ The **Warehouse Automation Suite** is a robust, local Flask-based web applicatio
 ### 4c. 🏷️ Generate Labels: ACR labels (Zebra)
 Generate Labels has two groups: **Packing labels** (above) and **ACR labels**, labels for the Zebra GK420d (4.09 × 5.71″ stock) from a horizontal file whose column A names the rows.
 *   **Rows:** Job Number, ACR Code (or Portal ID), Size, Quantity, Description, Item Number, Bulk and Artwork, found by their names in column A, in any order. From column B on, a column per item; a value merged across columns counts for each of them.
-*   **A column on its own:** one label per unit (`Qty: 1`): Job N, ACR SKU, size, description, Item No, the artwork in colour, Qty.
-*   **ACR code merged across columns:** one label carries them all, side by side as in the sheet (turned sideways on the page). The group's smallest quantity is how many labels: B 6, C 12, D 24 → 6 labels of B 1, C 2, D 4. A quantity that doesn't split evenly is spread out (10 over 6: 2, 2, 2, 2, 1, 1) and listed to check; the labels are still made.
+*   **A column on its own:** one label per unit (`Qty: 1`): Job N, size, description, Item No, the artwork in colour, then the ACR SKU under it, and Qty.
+*   **Quantities with a unit:** `7 sets` makes 7 labels of `Qty: 1 set` (Bulk Y: one of `7 sets`). A part amount (`2.5`) is one label of it all, listed to check. Blank, `Remaining` or 0: no labels, counted in a folded "columns with no labels" line (open it to see which).
+*   **ACR code merged across columns:** one label carries them all, side by side as in the sheet (turned sideways on the page), the ACR SKU across the bottom. The group's smallest quantity is how many labels: B 6, C 12, D 24 → 6 labels of B 1, C 2, D 4. A quantity that doesn't split evenly is spread out (10 over 6: 2, 2, 2, 2, 1, 1) and listed to check; the labels are still made.
 *   **Bulk Y:** one label with the whole quantity. **Quantity merged across columns:** that quantity for each.
+*   **Tabs:** the first tab laid out for ACR labels is read on upload; picking another tab reads it at once, and a tab that isn't for ACR labels only says so (the file stays, pick again).
 *   **Page numbers** small at each label's bottom right; a preview lists every group and its labels before Generate; **Open in Cut & Stack** prints several to an A4 / A3 sheet.
 
 ### 4d. ✂️ Cut & Stack
 Upload a PDF, choose the sheet (A4, A3, SRA3, A5, Letter, Tabloid) and how many pages go on each: the pages are imposed so the printed stack, cut into its piles and stacked pile 1 on 2 on 3 …, reads page 1, 2, 3 … in order.
 *   **At 100% with a gap** (4 mm by default) when the pages fit; otherwise the page says so and shows the choices, each as its first sheet: scaled down to fit, butted together at 100%, or fewer to a sheet.
 *   **Guide sheet first:** each position's pile number, printed and cut with the stack so every pile has its number on top, and the guillotine settings in cutting order.
-*   **Crop marks** on every sheet, each with its distance from the sheet's left / top edge in mm. The numbers are exact in the file; a printer can shift the print 1–2 mm, so test-cut the first sheet and follow the marks where they differ.
+*   **Crop marks** on every sheet, each with its distance from the sheet's left / top edge in mm, in bold. The numbers are exact in the file; a printer can shift the print 1–2 mm, so test-cut the first sheet and follow the marks where they differ.
+*   **Quick on big files:** the marks are drawn once and every sheet is a copy of them, and each page keeps only its own fonts and images (a 175-page label file: 42 s before, under a second now).
 
 ### 5. 🚚 Courier Import (Generate Courier Import File)
 *   **The courier CSV straight from an address list**, no packing labels: one row per store / receiver with its address, and one column per pack group headed **1, 2, 3 …** (or P1, P2 …). Each store's cell under a pack holds that pack's Packing Spec (`OB600100100`, `Box`, `2 x OB600100100` for two boxes).

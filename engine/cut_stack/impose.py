@@ -109,24 +109,71 @@ def slot_pages(page_count, per_sheet):
     return [[k * sheets + s if k * sheets + s < page_count else None for k in range(per_sheet)] for s in range(sheets)]
 
 
-def _marks(page, layout, labels=True):
-    """Crop marks in the sheet's margins at every cut, each with its distance from the left / top edge in mm."""
+MARK_INSET, MARK_LEN = 1.5 * MM, 4 * MM  # each crop mark: this far from the pages, this long
+LABEL_PT = 7.5  # the measurement beside each mark: bold, big enough to set the guillotine from
+EDGE = 4 * MM   # the printer's unprintable edge: nothing of the guide's notes goes in it
+
+
+def _open(src_pdf):
+    """The PDF to impose, each page's resources trimmed to what it draws (clean_contents), in memory only: the page
+    looks the same. Some PDFs give every page the whole file's images and fonts (175 of each on a 175-page label
+    file); placing such a page dragged them all along, and every page and number added to a sheet scanned them again:
+    31 s to place 175 pages and 10 s for the marks, before."""
+    src = fitz.open(src_pdf) if isinstance(src_pdf, str) else fitz.open(stream=src_pdf, filetype="pdf")
+    for page in src:
+        try:
+            page.clean_contents()
+        except Exception:
+            pass  # a page MuPDF can't clean is placed as it is
+    return src
+
+
+def _grid(layout):
+    return fitz.Rect(layout['x0'], layout['y0'], layout['sheet_w'] - layout['x0'], layout['sheet_h'] - layout['y0'])
+
+
+def _marks(page, layout):
+    """Crop marks in the sheet's margins at every cut, each with its distance from the left / top edge in mm, in bold.
+    A page's left / top cut has its number towards the page's middle, its right / bottom cut the other way, so two cuts
+    either side of a gap never print their numbers over each other. The height numbers run upright beside their mark
+    (sideways they wouldn't fit the narrowest margin)."""
     xs, ys = cut_lines(layout)
-    sw, sh = layout['sheet_w'], layout['sheet_h']
-    grid = fitz.Rect(layout['x0'], layout['y0'], sw - layout['x0'], sh - layout['y0'])
-    inset, length, ink = 1.5 * MM, 4 * MM, (0, 0, 0)
+    grid = _grid(layout)
+    rects = cells(layout)
+    starts_x = {round(r.x0 / MM, 1) for r in rects}
+    starts_y = {round(r.y0 / MM, 1) for r in rects}
+    shape = page.new_shape()  # every line in one go
     for x_mm in xs:
         x = x_mm * MM
-        for y0, y1 in ((grid.y0 - inset - length, grid.y0 - inset), (grid.y1 + inset, grid.y1 + inset + length)):
-            page.draw_line((x, y0), (x, y1), color=ink, width=0.3)
-        if labels:
-            page.insert_text((x + 0.8, grid.y0 - inset - length + 3), f"{x_mm:g}", fontname="helv", fontsize=4.5, color=ink)
+        for y0, y1 in ((grid.y0 - MARK_INSET - MARK_LEN, grid.y0 - MARK_INSET), (grid.y1 + MARK_INSET, grid.y1 + MARK_INSET + MARK_LEN)):
+            shape.draw_line((x, y0), (x, y1))
     for y_mm in ys:
         y = y_mm * MM
-        for x0, x1 in ((grid.x0 - inset - length, grid.x0 - inset), (grid.x1 + inset, grid.x1 + inset + length)):
-            page.draw_line((x0, y), (x1, y), color=ink, width=0.3)
-        if labels:
-            page.insert_text((grid.x0 - inset - length, y - 1), f"{y_mm:g}", fontname="helv", fontsize=4.5, color=ink)
+        for x0, x1 in ((grid.x0 - MARK_INSET - MARK_LEN, grid.x0 - MARK_INSET), (grid.x1 + MARK_INSET, grid.x1 + MARK_INSET + MARK_LEN)):
+            shape.draw_line((x0, y), (x1, y))
+    shape.finish(color=(0, 0, 0), width=0.4)
+    shape.commit()
+    baseline = grid.y0 - MARK_INSET - 1
+    for x_mm in xs:
+        text = f"{x_mm:g}"
+        w = fitz.get_text_length(text, fontname="hebo", fontsize=LABEL_PT)
+        left = x_mm * MM + 1.5 if x_mm in starts_x else x_mm * MM - 1.5 - w
+        page.insert_text((left, baseline), text, fontname="hebo", fontsize=LABEL_PT, color=(0, 0, 0))
+    column = grid.x0 - MARK_INSET - 1
+    for y_mm in ys:
+        text = f"{y_mm:g}"
+        w = fitz.get_text_length(text, fontname="hebo", fontsize=LABEL_PT)
+        # Read bottom to top: it starts at its point and runs up the page
+        start = y_mm * MM + 1.5 + w if y_mm in starts_y else y_mm * MM - 1.5
+        page.insert_text((column, start), text, fontname="hebo", fontsize=LABEL_PT, rotate=90, color=(0, 0, 0))
+
+
+def _template(layout):
+    """A one-page PDF with the sheet's crop marks and numbers, drawn once: every sheet starts as a copy of it, and the
+    pages go on top (the numbers are never drawn again, on sheets heavy with pages)."""
+    doc = fitz.open()
+    _marks(doc.new_page(width=layout['sheet_w'], height=layout['sheet_h']), layout)
+    return doc
 
 
 def _guillotine_lines(layout):
@@ -137,73 +184,107 @@ def _guillotine_lines(layout):
             f"2. Each strip - TOP edge to the back gauge: {', '.join(f'{y:g}' for y in reversed(ys))} mm")
 
 
+def _notes_place(layout, lines, top_room):
+    """Where the guide's notes go: (box, font size, inside). The bottom margin when they fit there, else the top margin
+    (clear of the marks and the printer's edge), else inside pile 1's position under its pile line (inside=True:
+    the big numbers then go below it). top_room: the pile line's height in a position."""
+    grid, sw, sh = _grid(layout), layout['sheet_w'], layout['sheet_h']
+    pad = 2 * MM
+    marks = MARK_INSET + MARK_LEN + 1 * MM
+
+    def size_for(width, height):
+        for size in (7.5, 7, 6.5, 6, 5.5, 5, 4.5):
+            w = max(fitz.get_text_length(line, fontname="hebo" if i == 0 else "helv", fontsize=size)
+                    for i, line in enumerate(lines)) + 2 * pad
+            h = len(lines) * size * 1.35 + 2 * pad
+            if w <= width and h <= height:
+                return size, w, h
+        return None
+
+    for y0, y1 in ((grid.y1 + marks, sh - EDGE), (EDGE, grid.y0 - marks - LABEL_PT)):
+        fit = size_for(sw - 2 * EDGE, y1 - y0)
+        if fit:
+            size, w, h = fit
+            top = y0 + (y1 - y0 - h) / 2
+            return fitz.Rect((sw - w) / 2, top, (sw + w) / 2, top + h), size, False
+    first = cells(layout)[0]
+    fit = size_for(first.width - 4 * MM, first.height * 0.55) or (4.5, first.width - 4 * MM, len(lines) * 4.5 * 1.35 + 2 * pad)
+    size, w, h = fit
+    top = first.y0 + top_room
+    return fitz.Rect(first.x0 + (first.width - w) / 2, top, first.x0 + (first.width + w) / 2, top + h), size, True
+
+
 def _guide_sheet(doc, layout, sheets, page_count, title):
-    """Sheet 1: the grid with each position's pile number, which pages its pile holds, how to cut and how to stack."""
+    """Sheet 1: the grid with each position's pile number, which pages its pile holds, how to cut and how to stack.
+    The notes never cover a pile number: they go in a margin, or above the numbers. Its marks are drawn on it (no
+    pages on it, so nothing to slow them; text added over a placed template took the wrong font)."""
     page = doc.new_page(width=layout['sheet_w'], height=layout['sheet_h'])
-    per = len(sheets)
-    for k, rect in enumerate(cells(layout)):
-        first, last = k * per + 1, min((k + 1) * per, page_count)
-        page.draw_rect(rect, color=(0.4, 0.4, 0.4), width=0.6, dashes="[4 3] 0")
-        size = min(rect.width, rect.height) * 0.45
-        num = str(k + 1)
-        w = fitz.get_text_length(num, fontname="hebo", fontsize=size)
-        page.insert_text((rect.x0 + (rect.width - w) / 2, rect.y0 + rect.height / 2 + size * 0.35), num,
-                         fontname="hebo", fontsize=size, color=(0, 0, 0))
-        note = (f"PILE {k + 1}  -  {'page ' + str(first) if first == last else f'pages {first}-{last}'}"
-                if first <= page_count else f"PILE {k + 1}  -  blank")
-        small = max(5, min(9, rect.width / 22))
-        nw = fitz.get_text_length(note, fontname="hebo", fontsize=small)
-        # At the top of the position: the instructions' box sits in the middle of the sheet
-        page.insert_text((rect.x0 + (rect.width - nw) / 2, rect.y0 + small * 2), note, fontname="hebo", fontsize=small)
     _marks(page, layout)
+    per = len(sheets)
+    rects = cells(layout)
+    small = max(5, min(9, rects[0].width / 22))
+    top_room = small * 2.6
     lines = [f"CUT & STACK GUIDE - {title}" if title else "CUT & STACK GUIDE",
              f"{page_count} pages, {layout['per_sheet']} to a sheet, {per} sheet{'s' if per != 1 else ''} + this guide."
              f" Pages at {layout['scale'] * 100:.0f}%, {'gap ' + format(layout['gap'] / MM, 'g') + ' mm' if layout['gap'] else 'butted'}.",
              *_guillotine_lines(layout),
              "3. Stack: pile 1 on top of pile 2, that on pile 3 ... (this guide's numbers are on top of each pile).",
              "The numbers are exact in the file; a printer can shift the print 1-2 mm. Test-cut the first sheet and follow the marks."]
-    # In a white box in the middle of the sheet: read before cutting (the margins are too narrow for it)
-    size = 7
-    width = max(fitz.get_text_length(line, fontname="helv", fontsize=size) for line in lines)
-    while size > 4.5 and width > layout['sheet_w'] * 0.86:
-        size -= 0.5
-        width = max(fitz.get_text_length(line, fontname="helv", fontsize=size) for line in lines)
-    pad, step = 3 * MM, size * 1.35
-    box_w, box_h = width + 2 * pad, len(lines) * step + 2 * pad - (step - size)
-    box = fitz.Rect((layout['sheet_w'] - box_w) / 2, (layout['sheet_h'] - box_h) / 2,
-                    (layout['sheet_w'] + box_w) / 2, (layout['sheet_h'] + box_h) / 2)
+    box, size, inside = _notes_place(layout, lines, top_room)
+    reserved = (box.y1 - rects[0].y0 + 2 * MM) if inside else top_room  # the top of every position kept for these
+    for k, rect in enumerate(rects):
+        first, last = k * per + 1, min((k + 1) * per, page_count)
+        page.draw_rect(rect, color=(0.4, 0.4, 0.4), width=0.6, dashes="[4 3] 0")
+        note = (f"PILE {k + 1}  -  {'page ' + str(first) if first == last else f'pages {first}-{last}'}"
+                if first <= page_count else f"PILE {k + 1}  -  blank")
+        nw = fitz.get_text_length(note, fontname="hebo", fontsize=small)
+        page.insert_text((rect.x0 + (rect.width - nw) / 2, rect.y0 + small * 2), note, fontname="hebo", fontsize=small)
+        area = fitz.Rect(rect.x0, rect.y0 + reserved, rect.x1, rect.y1)
+        big = max(10, min(area.width, area.height) * 0.6)
+        num = str(k + 1)
+        w = fitz.get_text_length(num, fontname="hebo", fontsize=big)
+        while w > area.width * 0.9 and big > 10:
+            big -= 2
+            w = fitz.get_text_length(num, fontname="hebo", fontsize=big)
+        page.insert_text((area.x0 + (area.width - w) / 2, area.y0 + area.height / 2 + big * 0.35), num,
+                         fontname="hebo", fontsize=big, color=(0, 0, 0))
     page.draw_rect(box, color=(0.2, 0.2, 0.2), fill=(1, 1, 1), width=0.8)
-    y = box.y0 + pad + size * 0.9
+    y = box.y0 + 2 * MM + size * 0.9
     for i, line in enumerate(lines):
-        page.insert_text((box.x0 + pad, y), line, fontname="hebo" if i == 0 else "helv", fontsize=size, color=(0, 0, 0))
-        y += step
+        page.insert_text((box.x0 + 2 * MM, y), line, fontname="hebo" if i == 0 else "helv", fontsize=size, color=(0, 0, 0))
+        y += size * 1.35
     return page
 
 
 def impose(src_pdf, out_path, layout, title=''):
-    """Writes the imposed PDF: the guide sheet, then the sheets. src_pdf: path or bytes. Returns {'pages', 'sheets',
-    'blanks', 'x_cuts', 'y_cuts', 'size_warning'}."""
-    src = fitz.open(src_pdf) if isinstance(src_pdf, str) else fitz.open(stream=src_pdf, filetype="pdf")
+    """Writes the imposed PDF: the guide sheet, then the sheets. Every sheet is a copy of one template with the marks
+    and numbers (_template), the pages placed on it. src_pdf: path or bytes. Returns {'pages', 'sheets', 'blanks',
+    'x_cuts', 'y_cuts', 'size_warning'}."""
+    src = _open(src_pdf)
     if not len(src):
         raise ImposeError("The PDF has no pages.")
-    sheets = slot_pages(len(src), layout['per_sheet'])
+    count = len(src)
+    sheets = slot_pages(count, layout['per_sheet'])
     first = src[0].rect
     odd = [p.number + 1 for p in src if abs(p.rect.width - first.width) > 1 or abs(p.rect.height - first.height) > 1]
+    template = _template(layout)
     out = fitz.open()
-    _guide_sheet(out, layout, sheets, len(src), title)
+    _guide_sheet(out, layout, sheets, count, title)
     rects = cells(layout)
     for slots in sheets:
         page = out.new_page(width=layout['sheet_w'], height=layout['sheet_h'])
+        page.show_pdf_page(page.rect, template, 0)
         for rect, index in zip(rects, slots):
             if index is not None:
                 page.show_pdf_page(rect, src, index, rotate=layout['turn'])
-        _marks(page, layout)
     from engine.packing_labels.packing_label_generator import save_for_print
     save_for_print(out, out_path)
     out.close()
+    template.close()
+    src.close()
     xs, ys = cut_lines(layout)
     blanks = sum(1 for s in sheets for i in s if i is None)
-    return {'pages': len(src), 'sheets': len(sheets), 'blanks': blanks, 'x_cuts': xs, 'y_cuts': ys,
+    return {'pages': count, 'sheets': len(sheets), 'blanks': blanks, 'x_cuts': xs, 'y_cuts': ys,
             'size_warning': (f"Pages {', '.join(map(str, odd[:10]))}{' ...' if len(odd) > 10 else ''} aren't the size of "
                              f"page 1: each is fitted into page 1's space.") if odd else ''}
 
@@ -221,18 +302,19 @@ def page_size(src_pdf):
 
 def preview_png(src_pdf, layout, dpi=50):
     """The first sheet of pages (after the guide) as a PNG, to decide before generating."""
-    src = fitz.open(src_pdf) if isinstance(src_pdf, str) else fitz.open(stream=src_pdf, filetype="pdf")
+    src = _open(src_pdf)
+    template = _template(layout)
     out = fitz.open()
     page = out.new_page(width=layout['sheet_w'], height=layout['sheet_h'])
+    page.show_pdf_page(page.rect, template, 0)
     for rect, index in zip(cells(layout), slot_pages(len(src), layout['per_sheet'])[0]):
         if index is not None:
             page.show_pdf_page(rect, src, index, rotate=layout['turn'])
         else:
             page.draw_rect(rect, color=(0.8, 0.8, 0.8), width=0.5, dashes="[3 3] 0")
-    _marks(page, layout)
     png = page.get_pixmap(dpi=dpi).tobytes("png")
-    out.close()
-    src.close()
+    for doc in (out, template, src):
+        doc.close()
     return png
 
 

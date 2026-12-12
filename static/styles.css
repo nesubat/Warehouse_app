@@ -2342,3 +2342,11 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .acr-page .acr-code .pl-courier-tag { margin-left: 6px; }
 .acr-page .acr-count { font-size: 16px; text-align: center; }
 .acr-page .acr-muted { color: #95a5a6; font-size: 12px; }
+
+/* ACR labels: the tab picker, and the columns left without labels (folded away) */
+.acr-page .acr-tab-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 14px; }
+.acr-page .acr-tab-pick label { font-weight: 700; color: #2c3e50; }
+.acr-page .acr-sheet { min-width: 320px; max-width: 100%; padding: 8px 10px; border: 1px solid #aab7b8; border-radius: 6px; font-size: 15px; background: #fff; }
+.acr-page .acr-sheet:focus-visible { outline: 2px solid #3498db; outline-offset: 1px; }
+.acr-page .acr-skipped { margin: 10px 0; padding: 8px 12px; border: 1px solid #d5dbdf; border-radius: 6px; background: #f8f9f9; font-size: 13px; }
+.acr-page .acr-skipped summary { color: #5d6d7e; font-weight: 600; cursor: pointer; }

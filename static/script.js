@@ -4849,3 +4849,15 @@ function attachPallets({ token, set }) {
     });
     paint();
 }
+
+// =========================================
+// 33. ACR LABELS: a tab read as soon as it's picked
+// =========================================
+// The tab list (acr_labels.html, data-autosubmit) sends the form with its Read this tab button: the page keeps the
+// file, so the user can keep trying tabs.
+document.addEventListener('DOMContentLoaded', function () {
+    document.querySelectorAll('select[data-autosubmit]').forEach((select) => select.addEventListener('change', () => {
+        const button = select.form && select.form.querySelector('button[name="preview"]');
+        if (button) select.form.requestSubmit(button);
+    }));
+});

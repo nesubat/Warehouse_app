@@ -106,3 +106,73 @@ def test_the_page_previews_then_generates_into_a_project_with_cut_and_stack_next
     from urllib.parse import quote, quote_plus
     link = html.replace('&amp;', '&')
     assert any(f'/cut-stack?folder={q(folder)}' in link for q in (quote, quote_plus))  # its PDF, straight into Cut & Stack
+
+
+def _sheet(tmp_path, quantities, bulk=()):
+    """A one-tab file: a column per quantity (B, C ...), each its own ACR code; bulk: the letters marked Bulk Y."""
+    import openpyxl
+    from openpyxl.utils import get_column_letter
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'ACR'
+    for r, name in enumerate(['Job Number', 'ACR Code', 'Description', 'Quantity', 'Item Number', 'Bulk'], 1):
+        ws.cell(r, 1, name)
+    for i, q in enumerate(quantities):
+        col = get_column_letter(i + 2)
+        ws[f'{col}1'], ws[f'{col}2'], ws[f'{col}3'], ws[f'{col}5'] = f'J1-0{i}', str(100 + i), f'Item {col}', i + 1
+        if q is not None:
+            ws[f'{col}4'] = q
+        if col in bulk:
+            ws[f'{col}6'] = 'Y'
+    path = tmp_path / 'q.xlsx'
+    wb.save(path)
+    return str(path)
+
+
+def test_quantities_with_a_unit_print_one_set_a_label_or_all_of_them_in_bulk(tmp_path):
+    data = read_acr(_sheet(tmp_path, ['7 sets', '7 sets', '3 Boxes'], bulk=('C',)))
+    b, c, d = data['groups']
+    assert b['labels'] == [{'B': 1}] * 7 and c['labels'] == [{'C': 7}] and d['labels'] == [{'D': 1}] * 3
+    generate_acr_labels(data, str(tmp_path / 'q.pdf'))
+    texts = [" ".join(p.get_text().split()) for p in fitz.open(tmp_path / 'q.pdf')]
+    assert 'Qty: 1 set' in texts[0] and 'Qty: 7 sets' in texts[7] and 'Qty: 1 Box' in texts[8]
+    assert not [w for w in data['warnings'] if 'no artwork' not in w]  # (this sheet has no pictures)
+
+
+def test_blank_quantities_are_counted_apart_not_warned_about_and_a_part_quantity_is_one_label(tmp_path):
+    data = read_acr(_sheet(tmp_path, [None, 'Remaining', 0, '2.5', 4]))
+    assert [len(g['labels']) for g in data['groups']] == [0, 0, 0, 1, 4]
+    assert len(data['no_labels']) == 3 and "Column B" in data['no_labels'][0] and "'Remaining'" in data['no_labels'][1]
+    assert [w for w in data['warnings'] if 'no artwork' not in w] == [
+        "ACR 103 (E): column E: 2.5 isn't a whole number - one label of it all"]
+
+
+def test_the_acr_sku_goes_under_the_artwork(sample, tmp_path):
+    generate_acr_labels(read_acr(str(sample)), str(tmp_path / 'acr.pdf'))
+    page = fitz.open(tmp_path / 'acr.pdf')[6]  # column E on its own
+    y = {w[4]: w[1] for w in page.get_text('words')}
+    art = page.get_image_rects(page.get_images()[0][0])[0]
+    assert y['Item'] < art.y0 < art.y1 < y['SKU:'] < y['Qty:']  # Job, ..., Item No, artwork, ACR SKU, Qty
+
+
+def test_the_tab_laid_out_for_acr_is_picked_and_another_tab_keeps_the_page(client, tmp_path):
+    import openpyxl
+    c, projects = client
+    build(str(tmp_path / 'acr.xlsx'))
+    wb = openpyxl.load_workbook(tmp_path / 'acr.xlsx')
+    wb.create_sheet('Store Listing', 0)['A1'] = 'Store Name'  # not for ACR labels, and first
+    wb.save(tmp_path / 'two.xlsx')
+    from engine.acr_labels.acr_labels import acr_tabs
+    assert acr_tabs(str(tmp_path / 'two.xlsx')) == (['Store Listing', 'ACR'], 'ACR')
+    with open(tmp_path / 'two.xlsx', 'rb') as f:
+        html = c.post('/acr-labels', data={'excel_file': (f, 'two.xlsx'), 'preview': '1'},
+                      content_type='multipart/form-data', follow_redirects=True).get_data(as_text=True)
+    assert '<option value="ACR" selected>' in html and '21 labels' in html  # the ACR tab, picked for you
+    upload = next(f for f in os.listdir(projects) if f.startswith('acr_'))
+    html = c.post('/acr-labels', data={'filename': upload, 'sheet': 'Store Listing', 'preview': '1'},
+                  follow_redirects=True).get_data(as_text=True)
+    assert "isn&#39;t laid out for ACR labels" in html and 'id="acr-sheet"' in html  # said, and the tabs stay
+    assert f'value="{upload}"' in html  # the file too: no need to upload it again
+    html = c.post('/acr-labels', data={'filename': upload, 'sheet': 'ACR', 'preview': '1'},
+                  follow_redirects=True).get_data(as_text=True)
+    assert '21 labels' in html

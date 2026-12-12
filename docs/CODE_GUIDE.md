@@ -1895,13 +1895,19 @@ The `data` folder is git-ignored, so a fresh clone starts empty. Merge on a comp
 Generate Labels' second group (the switch at the top of `packing_labels.html` and `acr_labels.html`). `read_acr(path,
 sheet)` finds the rows by their column-A names (`ROW_PATTERNS`; ACR Code and Quantity are needed), treats a merged cell as
 the value of every cell it covers, and groups the columns: an ACR code merged across columns is one group, any other
-column a group of one. `_plan` makes each group's labels as `[{column letter: qty}]`: Bulk → one label of every
-column's quantity; else the smallest quantity is the number of labels and each column's quantity is spread over them
-(uneven: a note in `warnings`, never an error). Pictures come from `extract_rich_value_images` and floating pictures
+column a group of one. A quantity is `_quantity`: (amount, unit) ('7 sets' -> 7, 'sets'), None for blank, 'Remaining'
+or 0 (those columns go in `no_labels`, folded away on the page, not in `warnings`); `qty_text` writes a label's Qty
+('1 set'). `_plan` makes each group's labels as `[{column letter: qty}]`: Bulk, or a part amount (2.5) → one label of
+every column's quantity; else the smallest quantity is the number of labels and each column's quantity is spread over
+them (uneven: a note in `warnings`, never an error). Pictures come from `extract_rich_value_images` and floating pictures
 (`_floating_image_cell`), in the Artwork row. `generate_acr_labels(data, out)` draws each distinct label once
-(`_single`: the acrlabelszebra skill's layout; `_design`: a group's columns side by side on a landscape page) and puts
+(`_single`: the acrlabelszebra skill's layout, the ACR SKU moved under the artwork; `_design`: a group's columns side
+by side on a landscape page, the ACR SKU across the bottom) and puts
 it on a 4.09 x 5.71" portrait page per label (a group's turned 90 degrees), with `n/total` small at the bottom right.
-The page (app.py `acr_labels_page`): upload (kept as `projects/acr_<time>_<name>`), preview table, Generate into a
+The page (app.py `acr_labels_page`): upload (kept as `projects/acr_<time>_<name>`), `acr_tabs` (the tabs, and the
+first laid out for ACR labels, from column A only) picks the tab; a tab that isn't for ACR labels is an error on the
+page that keeps the file and the tab list (script.js section 33 reads a tab as soon as it's picked), preview table,
+Generate into a
 project (`project_record` feature `acr_labels`), and a link to Cut & Stack with the PDF. Tests: tests/test_acr_labels.py
 (sample file: tests/acr_fixture.py).
 
@@ -1911,8 +1917,13 @@ project (`project_record` feature `acr_labels`), and a link to Cut & Stack with 
 with the gap), `butted` (100%, gap 0), `scaled` (shrunk with the gap, never enlarged), `fewer` (the most under n at 100%
 with the gap). `MARGIN_MM` is kept on every side for the printer's edge and the marks. `slot_pages`: position k of
 sheet s is page k * S + s, so pile k holds pages kS+1 .. (k+1)S and the piles stack in order. `impose` writes the guide
-sheet (each position's pile number and pages, the instructions in a box in the middle) then the sheets, with `_marks`
-(crop marks in the margins, each with its mm from the left / top edge) and saves with `save_for_print`.
+sheet (each position's pile number and pages; the instructions in the bottom or top margin, else in pile 1's position
+with the numbers below them: `_notes_place`) then the sheets. `_open` trims each source page's resources to what it
+draws (some PDFs give every page all the file's fonts and images, and every page or text added to a sheet scanned
+them all again: 42 s for a 175-page file, under a second now). The crop marks and their bold mm numbers (`_marks`:
+a page's left / top cut numbered towards its middle, the other cut the other way, so the two cuts of a gap don't
+collide; the height numbers upright) are drawn once (`_template`) and every sheet is a copy of it, the pages placed
+on top. Saved with `save_for_print`.
 `cut_lines` gives the cuts; the guide lists them largest first (each cut takes the far piece off). The page (app.py
 `cut_stack_page`): upload (kept as `projects/cutstack_<time>_<name>`) or `?folder=&file=` (a project's PDF), Preview
 (each choice's first sheet as a PNG, `preview_png`), Generate into a project (`cut_stack`). Tests: tests/test_cut_stack.py.

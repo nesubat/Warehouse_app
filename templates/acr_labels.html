@@ -44,6 +44,10 @@
             <details class="acr-warnings" open><summary>⚠ {{ warnings|length }} thing{{ '' if warnings|length == 1 else 's' }} to check (the labels were still made)</summary>
                 <ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>
             {% endif %}
+            {% if no_labels %}
+            <details class="acr-skipped"><summary>{{ no_labels|length }} column{{ '' if no_labels|length == 1 else 's' }} with no labels (blank or no quantity)</summary>
+                <ul>{% for w in no_labels %}<li>{{ w }}</li>{% endfor %}</ul></details>
+            {% endif %}
             <p class="cs-actions">
                 <a class="btn-file open" href="{{ url_for('open_local_file', folder_name=folder, filename=out_name) }}">📂 Open</a>
                 <a class="btn-file download" href="{{ url_for('download_file', folder_name=folder, filename=out_name) }}">⬇️ Download</a>
@@ -69,9 +73,15 @@
         {% if not done %}
         <form method="POST" enctype="multipart/form-data" class="acr-form">
             {% if filename %}
-            <p class="cs-source">📄 <strong>{{ source_name }}</strong>{% if sheets and sheets|length > 1 %} · tab
-                <select name="sheet" aria-label="Tab">{% for s in sheets %}<option{% if s == sheet %} selected{% endif %}>{{ s }}</option>{% endfor %}</select>
-                <button type="submit" name="preview" value="1" class="pl-btn-small pl-btn-plain">Read this tab</button>{% endif %}</p>
+            <p class="cs-source">📄 <strong>{{ source_name }}</strong></p>
+            {% if sheets and sheets|length > 1 %}
+            {# Picking a tab reads it straight away (script.js section 33); the button does the same without scripts #}
+            <div class="acr-tab-pick">
+                <label for="acr-sheet">Tab</label>
+                <select name="sheet" id="acr-sheet" class="acr-sheet" data-autosubmit>{% for s in sheets %}<option value="{{ s }}"{% if s == sheet %} selected{% endif %}>{{ s }}{% if s == ready %} (ACR layout){% endif %}</option>{% endfor %}</select>
+                <button type="submit" name="preview" value="1" class="pl-btn-small pl-btn-plain">Read this tab</button>
+            </div>
+            {% endif %}
             <input type="hidden" name="filename" value="{{ filename }}">
             {% else %}
             <div class="dropzone">
@@ -92,6 +102,11 @@
             <details class="acr-warnings" open><summary>⚠ {{ warnings|length }} thing{{ '' if warnings|length == 1 else 's' }} to check (the labels are still made)</summary>
                 <ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>
             {% endif %}
+            {% if no_labels %}
+            {# Left blank on purpose, usually: counted, folded away until clicked #}
+            <details class="acr-skipped"><summary>{{ no_labels|length }} column{{ '' if no_labels|length == 1 else 's' }} with no labels (blank or no quantity)</summary>
+                <ul>{% for w in no_labels %}<li>{{ w }}</li>{% endfor %}</ul></details>
+            {% endif %}
             <div class="ab-table-wrap">
                 <table class="acr-table">
                     <thead><tr><th>ACR code</th><th>Column</th><th>Job</th><th>Item</th><th>Description</th><th>Quantity</th><th>Each label</th><th>Labels</th></tr></thead>
@@ -105,7 +120,7 @@
                         <td>{{ x.item }}</td>
                         <td>{{ x.desc }}{% if not x.art %} <span class="acr-muted" title="No picture in its Artwork cell: the space stays blank">(no artwork)</span>{% endif %}</td>
                         <td>{{ x.qty }}</td>
-                        <td>{{ x.per_label if x.per_label else '—' }}</td>
+                        <td>{{ x.per_label or '—' }}</td>
                         {% if loop.first %}<td rowspan="{{ g.columns|length }}" class="acr-count"><strong>{{ g.labels }}</strong></td>{% endif %}
                     </tr>
                     {% endfor %}
@@ -115,7 +130,7 @@
             </div>
             <div class="project-name-group">
                 <label class="project-name-label" for="project_name">Name this Project / Job:</label>
-                <input type="text" id="project_name" name="project_name" maxlength="60" value="{{ project_name }}" placeholder="{{ source_name.rsplit('.', 1)[0] }}">
+                <input type="text" id="project_name" name="project_name" class="project-name-input" maxlength="50" data-count value="{{ project_name }}" placeholder="{{ source_name.rsplit('.', 1)[0][:50] }}">
             </div>
             <button type="submit" name="generate" value="1" class="btn-generate pl-submit">🏷️ Generate {{ total }} ACR label{{ '' if total == 1 else 's' }}</button>
             {% endif %}

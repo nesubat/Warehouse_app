@@ -39,7 +39,7 @@ from engine.addresses import address_reference
 from engine.cut_stack.impose import (ImposeError, SHEETS as CUT_SHEETS, GAP_MM as CUT_GAP, MAX_PER_SHEET as CUT_MAX,
                                      MM as CUT_MM, layouts as cut_layouts, impose as cut_impose, page_size,
                                      preview_png as cut_preview, describe as cut_describe)
-from engine.acr_labels.acr_labels import AcrError, read_acr, generate_acr_labels
+from engine.acr_labels.acr_labels import AcrError, read_acr, generate_acr_labels, acr_tabs, qty_text
 from engine.addresses.collectors import (KYLE_COLOUR, PALETTE, PALLET_PALETTE, STANDARD, CLIENT_COLOUR, RESERVED, name_key,
                                          label_text as collector_label)
 from engine.core import data_transfer
@@ -3452,8 +3452,9 @@ def _acr_view(data):
         groups.append({'where': g['where'], 'acr': g['acr'], 'bulk': g['bulk'], 'labels': len(g['labels']),
                        'notes': g['notes'],
                        'columns': [{'letter': x['letter'], 'job': x['job'], 'desc': x['desc'], 'item': x['item'],
-                                    'qty': x['qty'] if x['qty'] is not None else (x['qty_text'] or '-'),
-                                    'per_label': first.get(x['letter'], 0), 'art': bool(x['art'])} for x in g['columns']]})
+                                    'qty': qty_text(x['qty'], x['unit']) if x['qty'] is not None else (x['qty_text'] or '-'),
+                                    'per_label': qty_text(first[x['letter']], x['unit']) if x['letter'] in first else '',
+                                    'art': bool(x['art'])} for x in g['columns']]})
     return groups
 
 
@@ -3469,11 +3470,19 @@ def acr_labels_page():
         path = _acr_upload(request.form)
         context['filename'] = os.path.basename(path)
         context['source_name'] = re.sub(r'^acr_\d{6}_\d{6}_', '', context['filename'])
-        sheet = request.form.get('sheet') or None
-        data = read_acr(path, sheet)
-        context.update(sheet=data['sheet'], sheets=data['sheets'], rows=data['rows'], groups=_acr_view(data),
-                       warnings=data['warnings'], total=sum(len(g['labels']) for g in data['groups']),
-                       project_name=request.form.get('project_name', ''))
+        # The tab asked for, else the first one laid out for ACR labels. Whatever happens next, the page keeps the
+        # file and its tabs, so another tab can be picked (a tab that isn't for ACR labels only says so)
+        sheets, ready = acr_tabs(path)
+        asked = request.form.get('sheet')
+        sheet = asked if asked in sheets else (ready or sheets[0])
+        context.update(sheets=sheets, sheet=sheet, ready=ready, project_name=request.form.get('project_name', ''))
+        try:
+            data = read_acr(path, sheet)
+        except AcrError as e:
+            hint = f" Tab '{ready}' looks laid out for ACR labels." if ready and ready != sheet else ''
+            raise AcrError(f"Tab '{sheet}' isn't laid out for ACR labels: {e}{hint} Pick another tab above.")
+        context.update(rows=data['rows'], groups=_acr_view(data), warnings=data['warnings'],
+                       no_labels=data['no_labels'], total=sum(len(g['labels']) for g in data['groups']))
         if 'generate' not in request.form:
             return _show('acr_labels.html', **context)
         jobs = [x['job'] for g in data['groups'] for x in g['columns'] if x['job']]

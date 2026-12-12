@@ -102,3 +102,37 @@ def test_a_project_pdf_opens_straight_in_cut_and_stack(client):
     page = c.get('/cut-stack?folder=Job_1&file=ACR%20Labels%201%20-%20J1.pdf').get_data(as_text=True)
     assert 'ACR Labels 1 - J1.pdf' in page and 'name="folder" value="Job_1"' in page
     assert 'name="folder"' not in c.get('/cut-stack?folder=..&file=app.py').get_data(as_text=True)  # only a project's PDF
+
+
+def test_a_source_page_keeps_only_the_resources_it_draws():
+    """Some PDFs give every page the whole file's fonts and images: placing those dragged them all along (31 s for 175
+    pages). The copy imposed keeps each page's own."""
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_font(fontname="F1", fontbuffer=fitz.Font("helv").buffer)
+    page.insert_font(fontname="F2", fontbuffer=fitz.Font("cour").buffer)
+    page.insert_text((50, 50), "only F1", fontname="F1")
+    assert len(page.get_fonts()) == 2
+    trimmed = I._open(doc.tobytes())
+    assert len(trimmed[0].get_fonts()) == 1
+
+
+def test_the_guide_notes_never_cover_a_pile_number(tmp_path):
+    for size, sheet, n in (((90, 120), 'A4', 4), ((105, 148), 'A4', 4), ((104, 145), 'A4', 2)):
+        options = I.layouts((size[0] * I.MM, size[1] * I.MM), I.SHEETS[sheet], n)
+        layout = options['gap'] or options['butted'] or options['scaled']
+        out = tmp_path / f'g{size[0]}_{n}.pdf'
+        I.impose(_pdf(6, *size), str(out), layout)
+        guide = fitz.open(out)[0]
+        words = guide.get_text('words')
+        box = next(d['rect'] for d in guide.get_drawings() if d.get('fill') == (1.0, 1.0, 1.0))
+        numbers = [fitz.Rect(w[:4]) for w in words if w[4].isdigit() and (w[3] - w[1]) > 30]  # the big pile numbers
+        assert len(numbers) == n and not any(box.intersects(r) for r in numbers), (size, sheet, n)
+
+
+def test_the_cut_measurements_are_bold_and_readable(tmp_path):
+    layout = I.layouts((90 * I.MM, 120 * I.MM), I.SHEETS['A4'], 4)['gap']
+    I.impose(_pdf(4, 90, 120), str(tmp_path / 'm.pdf'), layout)
+    spans = [s for b in fitz.open(tmp_path / 'm.pdf')[1].get_text('dict')['blocks'] for line in b.get('lines', [])
+             for s in line['spans'] if s['text'].strip() in {f"{x:g}" for x in I.cut_lines(layout)[0] + I.cut_lines(layout)[1]}]
+    assert spans and all(s['size'] >= 7 and 'Bold' in s['font'] for s in spans)
