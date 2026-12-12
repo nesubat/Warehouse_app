@@ -88,6 +88,20 @@ The **Warehouse Automation Suite** is a robust, local Flask-based web applicatio
 *   **The To check count goes with you:** the consignment count ("176 consignments: 8 of 46 still to check") sits on the floating Open Excel box too; a click goes to the To check list.
 *   **Job numbers in more than one pack** are listed before generating (Blueprint Previews) and again on the download page, as on Packing Sheets.
 
+### 4c. 🏷️ Generate Labels: ACR labels (Zebra)
+Generate Labels has two groups: **Packing labels** (above) and **ACR labels**, labels for the Zebra GK420d (4.09 × 5.71″ stock) from a horizontal file whose column A names the rows.
+*   **Rows:** Job Number, ACR Code (or Portal ID), Size, Quantity, Description, Item Number, Bulk and Artwork, found by their names in column A, in any order. From column B on, a column per item; a value merged across columns counts for each of them.
+*   **A column on its own:** one label per unit (`Qty: 1`): Job N, ACR SKU, size, description, Item No, the artwork in colour, Qty.
+*   **ACR code merged across columns:** one label carries them all, side by side as in the sheet (turned sideways on the page). The group's smallest quantity is how many labels: B 6, C 12, D 24 → 6 labels of B 1, C 2, D 4. A quantity that doesn't split evenly is spread out (10 over 6: 2, 2, 2, 2, 1, 1) and listed to check; the labels are still made.
+*   **Bulk Y:** one label with the whole quantity. **Quantity merged across columns:** that quantity for each.
+*   **Page numbers** small at each label's bottom right; a preview lists every group and its labels before Generate; **Open in Cut & Stack** prints several to an A4 / A3 sheet.
+
+### 4d. ✂️ Cut & Stack
+Upload a PDF, choose the sheet (A4, A3, SRA3, A5, Letter, Tabloid) and how many pages go on each: the pages are imposed so the printed stack, cut into its piles and stacked pile 1 on 2 on 3 …, reads page 1, 2, 3 … in order.
+*   **At 100% with a gap** (4 mm by default) when the pages fit; otherwise the page says so and shows the choices, each as its first sheet: scaled down to fit, butted together at 100%, or fewer to a sheet.
+*   **Guide sheet first:** each position's pile number, printed and cut with the stack so every pile has its number on top, and the guillotine settings in cutting order.
+*   **Crop marks** on every sheet, each with its distance from the sheet's left / top edge in mm. The numbers are exact in the file; a printer can shift the print 1–2 mm, so test-cut the first sheet and follow the marks where they differ.
+
 ### 5. 🚚 Courier Import (Generate Courier Import File)
 *   **The courier CSV straight from an address list**, no packing labels: one row per store / receiver with its address, and one column per pack group headed **1, 2, 3 …** (or P1, P2 …). Each store's cell under a pack holds that pack's Packing Spec (`OB600100100`, `Box`, `2 x OB600100100` for two boxes).
 *   **x / X (or blank) under a pack:** that store doesn't get that pack; it isn't counted for it.

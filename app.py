@@ -1,4 +1,5 @@
 from engine.core import paths
+import base64
 import time
 from datetime import datetime
 from flask import has_request_context, Flask, render_template, request, redirect, url_for, send_file, abort
@@ -35,6 +36,10 @@ from engine.courier.packing_specs import SpecStore, parse_formula, likely_meant,
 from engine.courier.courier_import import read_allocation, scan_columns, mapping_fields, reference_in_sheets, PACK_FIELD, \
     FIELD_NAMES as IMPORT_FIELD_NAMES
 from engine.addresses import address_reference
+from engine.cut_stack.impose import (ImposeError, SHEETS as CUT_SHEETS, GAP_MM as CUT_GAP, MAX_PER_SHEET as CUT_MAX,
+                                     MM as CUT_MM, layouts as cut_layouts, impose as cut_impose, page_size,
+                                     preview_png as cut_preview, describe as cut_describe)
+from engine.acr_labels.acr_labels import AcrError, read_acr, generate_acr_labels
 from engine.addresses.collectors import (KYLE_COLOUR, PALETTE, PALLET_PALETTE, STANDARD, CLIENT_COLOUR, RESERVED, name_key,
                                          label_text as collector_label)
 from engine.core import data_transfer
@@ -73,6 +78,7 @@ log_specs = app_log.get('specs')
 log_import = app_log.get('import')
 log_sheets, log_subgroup, log_shuffler = app_log.get('sheets'), app_log.get('subgroup'), app_log.get('shuffler')
 log_app = app_log.get('app')  # anything that failed without its own handling (_failed)
+log_cut, log_acr = app_log.get('cutstack'), app_log.get('acr')
 # The matching page's "finished yet?" checks and label pictures aren't worth a terminal line each
 logging.getLogger('werkzeug').addFilter(lambda r: not re.search(r'"GET /stitch/[^ ]*/(status|label/)', r.getMessage()))
 
@@ -152,6 +158,14 @@ def clean_old_projects():
             if (current_time - os.path.getmtime(folder_path)) > 24 * 60 * 60:
                 force_delete_upload(folder_path)
                 print(f"Cleaned up abandoned upload: {folder_name}")
+        elif folder_name.startswith('cutstack_') and folder_name.lower().endswith('.pdf'):
+            # A PDF uploaded to Cut & Stack and never imposed (an imposed one moves into its project)
+            if (current_time - os.path.getmtime(folder_path)) > 24 * 60 * 60:
+                try:
+                    os.remove(folder_path)
+                    print(f"Cleaned up abandoned upload: {folder_name}")
+                except OSError:
+                    pass
 
 app = Flask(__name__,
             template_folder=os.path.join(BASE_DIR, 'templates'),
@@ -3284,6 +3298,208 @@ def courier_logo(group_id):
     if not path:
         abort(404)
     return send_file(path, mimetype='image/png', max_age=0)
+
+
+# ---------- Cut & Stack (engine/cut_stack/impose.py) ----------
+# A PDF's pages imposed N to a sheet so the cut stack, piles stacked 1 on 2 on 3 ..., reads in order. Preview first:
+# at 100% with a gap when the pages fit, else the choices (butted, scaled, fewer to a sheet), each shown as its first
+# sheet. The PDF comes from an upload or from a project (ACR labels' "Open in Cut & Stack"): ?folder=…&file=….
+
+CUT_FITS = {'gap': "100%, with a gap", 'butted': "100%, butted together (one cut between pages)",
+            'scaled': "Scaled down to fit, with a gap", 'fewer': "Fewer to a sheet, at 100% with a gap"}
+
+
+def _project_pdf(folder, name):
+    """A PDF in a project folder, from the address bar or a form: only a real file in a real project, or None."""
+    folder, name = os.path.basename(str(folder or '')), os.path.basename(str(name or ''))
+    if folder in ('', '.', '..') or not name.lower().endswith('.pdf'):
+        return None
+    # A file directly in a folder directly in projects/: '..' or a link never reaches anything else
+    root = os.path.normcase(os.path.realpath(PROJECTS_FOLDER))
+    path = os.path.realpath(os.path.join(PROJECTS_FOLDER, folder, name))
+    if os.path.normcase(os.path.dirname(os.path.dirname(path))) != root or not os.path.isfile(path):
+        return None
+    return path
+
+
+def _cut_source(form):
+    """(path of the PDF to impose, project folder it's in or None) from the form: a new upload, the upload kept from
+    the preview ('upload'), or a project's PDF ('folder' + 'file')."""
+    file = request.files.get('pdf_file')
+    if file and file.filename:
+        if not file.filename.lower().endswith('.pdf'):
+            raise ImposeError("Choose a PDF file.")
+        name = f"cutstack_{datetime.now().strftime('%y%m%d_%H%M%S')}_{secure_filename(file.filename) or 'file.pdf'}"
+        path = os.path.join(PROJECTS_FOLDER, name)
+        file.save(path)
+        return path, None
+    upload = os.path.basename(form.get('upload', ''))
+    if upload.startswith('cutstack_') and upload.lower().endswith('.pdf') and os.path.isfile(os.path.join(PROJECTS_FOLDER, upload)):
+        return os.path.join(PROJECTS_FOLDER, upload), None
+    path = _project_pdf(form.get('folder'), form.get('file'))
+    if path:
+        return path, os.path.basename(os.path.dirname(path))
+    raise ImposeError("Choose the PDF to impose.")
+
+
+def _cut_settings(form):
+    sheet = form.get('sheet') if form.get('sheet') in CUT_SHEETS else 'A4'
+    try:
+        per_sheet = max(1, min(CUT_MAX, int(form.get('per_sheet') or 4)))
+    except ValueError:
+        per_sheet = 4
+    try:
+        gap = max(0.0, min(20.0, float(form.get('gap') or CUT_GAP)))
+    except ValueError:
+        gap = CUT_GAP
+    return sheet, per_sheet, gap
+
+
+@app.route('/cut-stack', methods=['GET', 'POST'])
+def cut_stack_page():
+    kept = _kept_view()
+    if kept:
+        return kept
+    context = {'sheets': list(CUT_SHEETS), 'sheet': 'A4', 'per_sheet': 4, 'gap': CUT_GAP, 'fits': CUT_FITS}
+    if request.method == 'GET':
+        path = _project_pdf(request.args.get('folder'), request.args.get('file'))
+        if path:
+            context.update(folder=os.path.basename(os.path.dirname(path)), file=os.path.basename(path))
+        return render_template('cut_stack.html', **context)
+    try:
+        path, folder = _cut_source(request.form)
+        sheet, per_sheet, gap = _cut_settings(request.form)
+        context.update(sheet=sheet, per_sheet=per_sheet, gap=gap,
+                       source_name=re.sub(r'^cutstack_\d{6}_\d{6}_', '', os.path.basename(path)),
+                       folder=folder or '', file=os.path.basename(path) if folder else '',
+                       upload='' if folder else os.path.basename(path))
+        size, count = page_size(path)
+        options = cut_layouts(size, CUT_SHEETS[sheet], per_sheet, gap)
+        context.update(page_count=count, page_mm=(round(size[0] / CUT_MM), round(size[1] / CUT_MM)))
+        fit = request.form.get('fit') or 'gap'
+        if 'generate' in request.form:
+            layout = options.get(fit)
+            if not layout:
+                raise ImposeError("That choice doesn't work for these settings: preview again and pick another.")
+            title = re.sub(r'^cutstack_\d{6}_\d{6}_', '', os.path.splitext(os.path.basename(path))[0])
+            if not folder:
+                folder = f"{clean_file_name(title)[:40] or 'Cut and Stack'}_{datetime.now().strftime('%y%m%d_%H%M')}"
+                os.makedirs(os.path.join(PROJECTS_FOLDER, folder), exist_ok=True)
+                moved = os.path.join(PROJECTS_FOLDER, folder, os.path.basename(path)[len('cutstack_YYMMDD_HHMMSS_'):] or 'source.pdf')
+                shutil.move(path, moved)
+                path = moved
+            out_name = numbered_name(os.path.join(PROJECTS_FOLDER, folder), "Cut and Stack", clean_file_name(title)[:40],
+                                     f"{layout['per_sheet']} up {sheet}")
+            out_path = os.path.join(PROJECTS_FOLDER, folder, out_name)
+            info = cut_impose(path, out_path, layout, title)
+            project_record.record(os.path.join(PROJECTS_FOLDER, folder), 'cut_stack', [out_name],
+                                  per_sheet=layout['per_sheet'], sheet=sheet)
+            log_cut.info("Cut & Stack %s: %d pages, %d to a %s sheet (%s), %d sheets + guide -> %s/%s", title, info['pages'],
+                         layout['per_sheet'], sheet, cut_describe(layout), info['sheets'], folder, out_name)
+            context.update(done=True, folder=folder, out_name=out_name, info=info, layout_text=cut_describe(layout))
+            return _show('cut_stack.html', **context)
+        # Preview: the choices and each one's first sheet
+        choices = []
+        for key in ('gap', 'butted', 'scaled', 'fewer'):
+            layout = options.get(key)
+            if not layout or (key != 'gap' and options.get('gap')):
+                continue  # at 100% with the gap it fits: nothing else to choose
+            if key == 'fewer' and layout['per_sheet'] == per_sheet:
+                continue
+            png = cut_preview(path, layout, dpi=40)
+            choices.append({'key': key, 'label': CUT_FITS[key], 'text': cut_describe(layout),
+                            'per_sheet': layout['per_sheet'], 'scale': round(layout['scale'] * 100),
+                            'image': "data:image/png;base64," + base64.b64encode(png).decode('ascii')})
+        if not choices:
+            raise ImposeError(f"{per_sheet} pages of {context['page_mm'][0]} x {context['page_mm'][1]} mm don't go on {sheet} "
+                              f"in any way: choose a bigger sheet or fewer to a sheet.")
+        return _show('cut_stack.html', **context, choices=choices, fits_as_asked=bool(options.get('gap')),
+                     filename=context['upload'])
+    except ImposeError as e:
+        return _show('cut_stack.html', **context, error=str(e))
+    except Exception as e:
+        log_cut.exception("Cut & Stack failed: %s", e)
+        return _show('cut_stack.html', **context, error=f"Couldn't impose this PDF: {e}")
+
+
+# ---------- ACR labels (engine/acr_labels/acr_labels.py) ----------
+# Generate Labels' second group: Zebra labels from a horizontal file whose column A names the rows. Upload, see what
+# each column / ACR group makes (and what doesn't split evenly), then Generate into a project.
+
+def _acr_upload(form):
+    """The workbook: a new upload (kept at the top of projects/, like Generate Labels' uploads), or the one already
+    uploaded ('filename')."""
+    file = request.files.get('excel_file')
+    if file and file.filename:
+        if not file.filename.lower().endswith(('.xlsx', '.xlsm')):
+            raise AcrError("Choose an Excel file (.xlsx).")
+        name = f"acr_{datetime.now().strftime('%y%m%d_%H%M%S')}_{secure_filename(file.filename) or 'file.xlsx'}"
+        path = os.path.join(PROJECTS_FOLDER, name)
+        file.save(path)
+        return path
+    name = os.path.basename(form.get('filename', ''))
+    path = os.path.join(PROJECTS_FOLDER, name)
+    if name.startswith('acr_') and os.path.isfile(path):
+        return path
+    raise AcrError("Choose the distribution file.")
+
+
+def _acr_view(data):
+    """What the page shows of read_acr(): each group's columns, labels and notes (no picture bytes)."""
+    groups = []
+    for g in data['groups']:
+        first = g['labels'][0] if g['labels'] else {}
+        groups.append({'where': g['where'], 'acr': g['acr'], 'bulk': g['bulk'], 'labels': len(g['labels']),
+                       'notes': g['notes'],
+                       'columns': [{'letter': x['letter'], 'job': x['job'], 'desc': x['desc'], 'item': x['item'],
+                                    'qty': x['qty'] if x['qty'] is not None else (x['qty_text'] or '-'),
+                                    'per_label': first.get(x['letter'], 0), 'art': bool(x['art'])} for x in g['columns']]})
+    return groups
+
+
+@app.route('/acr-labels', methods=['GET', 'POST'])
+def acr_labels_page():
+    kept = _kept_view()
+    if kept:
+        return kept
+    if request.method == 'GET':
+        return render_template('acr_labels.html')
+    context = {}
+    try:
+        path = _acr_upload(request.form)
+        context['filename'] = os.path.basename(path)
+        context['source_name'] = re.sub(r'^acr_\d{6}_\d{6}_', '', context['filename'])
+        sheet = request.form.get('sheet') or None
+        data = read_acr(path, sheet)
+        context.update(sheet=data['sheet'], sheets=data['sheets'], rows=data['rows'], groups=_acr_view(data),
+                       warnings=data['warnings'], total=sum(len(g['labels']) for g in data['groups']),
+                       project_name=request.form.get('project_name', ''))
+        if 'generate' not in request.form:
+            return _show('acr_labels.html', **context)
+        jobs = [x['job'] for g in data['groups'] for x in g['columns'] if x['job']]
+        job = job_series(jobs[0]) if jobs else ''
+        name = clean_file_name(_project_name(request.form.get('project_name'), os.path.splitext(context['source_name'])[0]))
+        stamp = datetime.now().strftime("%y%m%d_%H%M")
+        folder = f"{name}_{stamp}"
+        folder_path = os.path.join(PROJECTS_FOLDER, folder)
+        os.makedirs(folder_path, exist_ok=True)
+        shutil.move(path, os.path.join(folder_path, context['source_name']))
+        out_name = numbered_name(folder_path, "ACR Labels", job, name, stamp)
+        info = generate_acr_labels(data, os.path.join(folder_path, out_name))
+        if job:
+            project_record.set_job(folder_path, job)
+        project_record.record(folder_path, 'acr_labels', [out_name], labels=info['labels'])
+        log_acr.info("ACR labels %s: %d labels from %d groups -> %s/%s", context['source_name'], info['labels'],
+                     info['groups'], folder, out_name)
+        for w in data['warnings']:
+            log_acr.info("  %s", w)
+        context.update(done=True, folder=folder, out_name=out_name, info=info, filename='')
+        return _show('acr_labels.html', **context)
+    except AcrError as e:
+        return _show('acr_labels.html', **context, error=str(e))
+    except Exception as e:
+        log_acr.exception("ACR labels failed: %s", e)
+        return _show('acr_labels.html', **context, error=f"Couldn't read this file: {e}")
 
 
 @app.route('/packing-labels', methods=['GET', 'POST'])

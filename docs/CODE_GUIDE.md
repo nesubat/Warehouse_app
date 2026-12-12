@@ -1890,6 +1890,33 @@ Packs at one address for different people go on one pallet, booked outside the c
 
 The `data` folder is git-ignored, so a fresh clone starts empty. Merge on a computer with nothing saved yet (no `packing_specs.json` / `courier_services.json`) takes the zip as it is, since merging into the starting lists would keep them and lose what's brought over; courier groups keep their ids (empty groups too, and `logo_removed`), logos are matched by group id then name and skipped when the group already shows the same picture, and each import's backup folder is unique. `export_zip(data_dir, book, chosen, services)` writes the chosen items (`ITEMS`: address_book, packing_specs, courier_services — the list plus every logo in use under `courier_logos/logo-<sha1>.png` in the zip, the `<group id>.png` ones too — export_details, service_usage, address_data_settings) and a `manifest.json` into one zip; the book through SQLite's backup, so it's consistent while in use. `/data-transfer/import` takes an upload, lists it (`describe_zip`; kept as `data/transfer_uploads/<token>.zip` for a day) and then `import_zip(data, {item: mode})`: the book is opened through `AddressBook` first (an older book's schema is brought up to date), then **merged** (entries matched on address + receiver + Attn keys: missing ones added, verified marks and Keep-as-is carried over, learned spellings added) or **replaced** (rows deleted and re-inserted, so the app's open connections stay valid and the search index follows through its triggers); packing specs merged by name or replaced; courier services merged (services missing here added, logos for groups that have none) or replaced (`ServiceStore.import_files`); settings replaced. `_backup` copies what's about to change to `data/backups/before-import-<time>/` first. The official address data isn't exported.
 
+### 10.34 ACR labels (`engine/acr_labels/acr_labels.py`, `/acr-labels`)
+
+Generate Labels' second group (the switch at the top of `packing_labels.html` and `acr_labels.html`). `read_acr(path,
+sheet)` finds the rows by their column-A names (`ROW_PATTERNS`; ACR Code and Quantity are needed), treats a merged cell as
+the value of every cell it covers, and groups the columns: an ACR code merged across columns is one group, any other
+column a group of one. `_plan` makes each group's labels as `[{column letter: qty}]`: Bulk → one label of every
+column's quantity; else the smallest quantity is the number of labels and each column's quantity is spread over them
+(uneven: a note in `warnings`, never an error). Pictures come from `extract_rich_value_images` and floating pictures
+(`_floating_image_cell`), in the Artwork row. `generate_acr_labels(data, out)` draws each distinct label once
+(`_single`: the acrlabelszebra skill's layout; `_design`: a group's columns side by side on a landscape page) and puts
+it on a 4.09 x 5.71" portrait page per label (a group's turned 90 degrees), with `n/total` small at the bottom right.
+The page (app.py `acr_labels_page`): upload (kept as `projects/acr_<time>_<name>`), preview table, Generate into a
+project (`project_record` feature `acr_labels`), and a link to Cut & Stack with the PDF. Tests: tests/test_acr_labels.py
+(sample file: tests/acr_fixture.py).
+
+### 10.35 Cut & Stack (`engine/cut_stack/impose.py`, `/cut-stack`)
+
+`layouts(page size, sheet, n, gap)` tries both sheet orientations, both page turns and every grid of n: `gap` (100%
+with the gap), `butted` (100%, gap 0), `scaled` (shrunk with the gap, never enlarged), `fewer` (the most under n at 100%
+with the gap). `MARGIN_MM` is kept on every side for the printer's edge and the marks. `slot_pages`: position k of
+sheet s is page k * S + s, so pile k holds pages kS+1 .. (k+1)S and the piles stack in order. `impose` writes the guide
+sheet (each position's pile number and pages, the instructions in a box in the middle) then the sheets, with `_marks`
+(crop marks in the margins, each with its mm from the left / top edge) and saves with `save_for_print`.
+`cut_lines` gives the cuts; the guide lists them largest first (each cut takes the far piece off). The page (app.py
+`cut_stack_page`): upload (kept as `projects/cutstack_<time>_<name>`) or `?folder=&file=` (a project's PDF), Preview
+(each choice's first sheet as a PNG, `preview_png`), Generate into a project (`cut_stack`). Tests: tests/test_cut_stack.py.
+
 ## 11. `templates/*.html` — The Web Pages
 
 **Jinja2 primer, in three rules**, since every template leans on this:

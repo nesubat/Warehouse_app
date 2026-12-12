@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+{% from '_nav.html' import nav with context %}
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cut &amp; Stack</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+    {{ nav('✂️ Cut & Stack', url_for('cut_stack_page')) }}
+
+    <div id="loading-overlay">
+        <div class="spinner"></div>
+        <div id="loading-text">Processing...</div>
+    </div>
+
+    <div class="container pl-page cs-page">
+        <h1>✂️ Cut &amp; Stack</h1>
+        <p class="cs-intro">Puts several pages of a PDF on each sheet so that, once the stack is cut, the piles stacked 1 on 2 on 3 … read page 1, 2, 3 … in order. The first sheet is a guide: each position's pile number, printed and cut with the rest so every pile has its number on top, and the guillotine settings.</p>
+        <div class="pl-top-links">
+            <a href="/" class="nav-link">← Home</a>
+            {% if choices or done or error %}<span class="divider">|</span><a href="{{ url_for('cut_stack_page') }}" class="nav-link-reset">↻ Start over</a>{% endif %}
+        </div>
+
+        {% if error %}
+        <div class="blueprint-card blueprint-error pl-page-error" role="alert">
+            <h4 class="pl-page-error-title">❌ Can't impose this</h4>
+            <p class="pl-page-error-text">{{ error }}</p>
+        </div>
+        {% endif %}
+
+        {% if done %}
+        <div class="blueprint-card cs-done" role="status">
+            <h3>✅ Imposed: {{ out_name }}</h3>
+            <p>{{ info.pages }} pages on {{ info.sheets }} sheet{{ '' if info.sheets == 1 else 's' }} ({{ layout_text }}), plus the guide sheet first{% if info.blanks %}; {{ info.blanks }} position{{ '' if info.blanks == 1 else 's' }} left blank on the last sheets{% endif %}.</p>
+            {% if info.size_warning %}<p class="cs-warn">⚠ {{ info.size_warning }}</p>{% endif %}
+            <ol class="cs-steps">
+                <li><strong>Print</strong> at <strong>Actual size / 100%</strong> (not "Fit"), all sheets in order, the guide on top.</li>
+                <li><strong>Width cuts</strong>, the sheet's left edge against the back gauge: {{ info.x_cuts|reverse|join(', ') }} mm.</li>
+                <li><strong>Then each strip</strong>, its top edge against the back gauge: {{ info.y_cuts|reverse|join(', ') }} mm.</li>
+                <li><strong>Stack</strong> pile 1 on pile 2, that on pile 3 … The guide's numbers are on top of each pile.</li>
+            </ol>
+            <p class="cs-note">The settings are exact in the file, and each sheet's crop marks carry them too. A printer can shift or skew the print by 1–2 mm: test-cut the first sheet, and where the numbers and the marks disagree, follow the marks.</p>
+            <p class="cs-actions">
+                <a class="btn-file open" href="{{ url_for('open_local_file', folder_name=folder, filename=out_name) }}">📂 Open</a>
+                <a class="btn-file download" href="{{ url_for('download_file', folder_name=folder, filename=out_name) }}">⬇️ Download</a>
+            </p>
+        </div>
+        {% endif %}
+
+        {% if not done %}
+        <form method="POST" enctype="multipart/form-data" class="cs-form" id="cs-form">
+            {% if folder and file %}
+            <p class="cs-source">📄 <strong>{{ file }}</strong> <span class="cs-muted">from project {{ folder }}</span></p>
+            <input type="hidden" name="folder" value="{{ folder }}">
+            <input type="hidden" name="file" value="{{ file }}">
+            {% elif upload %}
+            <p class="cs-source">📄 <strong>{{ source_name }}</strong> <span class="cs-muted">uploaded{% if page_count %} · {{ page_count }} pages of {{ page_mm[0] }} × {{ page_mm[1] }} mm{% endif %}</span></p>
+            <input type="hidden" name="upload" value="{{ upload }}">
+            {% else %}
+            <div class="dropzone">
+                <div class="dropzone-content">
+                    <div class="dropzone-icon">📄</div>
+                    <p class="dropzone-text">Drag & drop the PDF here</p>
+                    <p class="dropzone-subtext">or click to browse — .pdf</p>
+                    <p class="dropzone-filename"></p>
+                </div>
+                <input type="file" name="pdf_file" class="dropzone-input" accept=".pdf" required>
+            </div>
+            {% endif %}
+
+            <div class="cs-settings">
+                <label>Sheet size
+                    <select name="sheet">{% for s in sheets %}<option{% if s == sheet %} selected{% endif %}>{{ s }}</option>{% endfor %}</select>
+                </label>
+                <label>Pages on each sheet
+                    <input type="number" name="per_sheet" min="1" max="64" step="1" value="{{ per_sheet }}" required>
+                </label>
+                <label>Gap between pages (mm)
+                    <input type="number" name="gap" min="0" max="20" step="0.5" value="{{ '%g'|format(gap) }}">
+                </label>
+                <button type="submit" name="preview" value="1" class="pl-btn-small">Preview</button>
+            </div>
+
+            {% if choices %}
+            <section class="cs-choices" aria-label="How the pages go on the sheet">
+                {% if fits_as_asked %}
+                <p class="cs-ok">✓ {{ per_sheet }} pages of {{ page_mm[0] }} × {{ page_mm[1] }} mm fit on {{ sheet }} at 100% with a {{ '%g'|format(gap) }} mm gap. This is the first sheet:</p>
+                {% else %}
+                <p class="cs-warn" role="alert">⚠ {{ per_sheet }} pages of {{ page_mm[0] }} × {{ page_mm[1] }} mm don't fit on {{ sheet }} at 100% with a {{ '%g'|format(gap) }} mm gap (the sheet keeps a margin for the printer's edge and the crop marks). Choose one of these, each shown as its first sheet:</p>
+                {% endif %}
+                <div class="cs-grid">
+                    {% for c in choices %}
+                    <label class="cs-choice">
+                        <input type="radio" name="fit" value="{{ c.key }}"{% if loop.first %} checked{% endif %}>
+                        <span class="cs-choice-title">{{ c.label }}</span>
+                        <span class="cs-choice-text">{{ c.text }}{% if c.key == 'fewer' %} · {{ c.per_sheet }} to a sheet{% endif %}</span>
+                        <img src="{{ c.image }}" alt="First sheet: {{ c.text }}" class="cs-preview">
+                    </label>
+                    {% endfor %}
+                </div>
+                <button type="submit" name="generate" value="1" class="btn-generate pl-submit">✂️ Make the Cut &amp; Stack PDF</button>
+            </section>
+            {% endif %}
+        </form>
+        {% endif %}
+    </div>
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+</html>

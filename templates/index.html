@@ -36,13 +36,19 @@
             <a href="{{ url_for('create_packing_labels') }}" class="portal-card labels-card">
                 <div class="portal-icon">🏷️</div>
                 <div class="portal-title">3. Generate Labels</div>
-                <div class="portal-desc">Create custom A4 packing labels from your Excel data: vertical lists, or horizontal distribution files in packing-sheet order.</div>
+                <div class="portal-desc">Create custom A4 packing labels from your Excel data: vertical lists, or horizontal distribution files in packing-sheet order. Or ACR labels for the Zebra printer.</div>
             </a>
 
             <a href="{{ url_for('courier_import') }}" class="portal-card import-card">
                 <div class="portal-icon">🚚</div>
                 <div class="portal-title">4. Courier Import</div>
                 <div class="portal-desc">Make the courier CSV from an address list with pack columns 1, 2, 3 …</div>
+            </a>
+
+            <a href="{{ url_for('cut_stack_page') }}" class="portal-card cut-card">
+                <div class="portal-icon">✂️</div>
+                <div class="portal-title">5. Cut &amp; Stack</div>
+                <div class="portal-desc">Impose a PDF several pages to a sheet, with crop marks and guillotine settings, so the cut piles stack in page order.</div>
             </a>
         </div>
     </div>

@@ -8,7 +8,8 @@ its files as before (dashboard_features in app.py).
    "history": [{"feature": "labels", "at": "...", "files": [...], "details": {"layout": "horizontal"}}, ...]}
 
 Features: packing_sheets, sub_group, shuffler, labels (Generate Labels, vertical or horizontal), courier_import,
-stitch, courier_csv (the other courier CSV, made later from the dashboard).
+stitch, courier_csv (the other courier CSV, made later from the dashboard), acr_labels (Generate Labels' ACR
+labels), cut_stack (Cut & Stack).
 """
 import json
 import os
@@ -16,7 +17,8 @@ import threading
 from datetime import datetime
 
 RECORD_FILE = 'project_record.json'
-FEATURES = ('packing_sheets', 'sub_group', 'shuffler', 'labels', 'courier_import', 'stitch', 'courier_csv')
+FEATURES = ('packing_sheets', 'sub_group', 'shuffler', 'labels', 'courier_import', 'stitch', 'courier_csv',
+            'acr_labels', 'cut_stack')
 _lock = threading.Lock()
 
 

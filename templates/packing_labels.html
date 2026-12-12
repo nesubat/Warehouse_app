@@ -107,6 +107,13 @@
     <div class="container pl-page">
         <h1>{{ '🚚 Generate Courier Import File' if courier_mode else '📦 Generate Labels' }}</h1>
         {% if not courier_mode %}
+        {# The two kinds of labels Generate Labels makes: these packing labels, and ACR labels (acr_labels.html) #}
+        <nav class="pl-layout-switch pl-group-switch" aria-label="Kind of labels">
+            <a href="{{ page_url }}" class="pl-layout-option" aria-current="page">
+                <strong>Packing labels</strong><small>A4 labels per pack, courier CSV, stitching</small></a>
+            <a href="{{ url_for('acr_labels_page') }}" class="pl-layout-option">
+                <strong>ACR labels</strong><small>Zebra 4.09 × 5.71″, a column per item</small></a>
+        </nav>
         <nav class="pl-layout-switch" aria-label="Distribution file layout">
             <a href="{{ url_for('create_packing_labels') }}" class="pl-layout-option"{% if not horizontal_mode %} aria-current="page"{% endif %}>
                 <strong>Vertical</strong><small>a row per item, Packing Spec merged per box</small></a>

@@ -2310,3 +2310,35 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-pallet-pick:focus-visible { outline: 2px solid #3498db; outline-offset: 1px; }
 .pl-page .pl-pallet-mixed { display: block; margin-top: 3px; color: #9a6700; font-size: 11px; }
 .pl-page .pl-pallet-mixed[hidden] { display: none; }
+
+/* Generate Labels: Packing labels | ACR labels, above the vertical / horizontal switch */
+.pl-page .pl-group-switch { margin-bottom: 10px; }
+
+/* Cut & Stack (cut_stack.html) and ACR labels (acr_labels.html) */
+.cs-page .cs-intro { color: #5d6d7e; max-width: 820px; }
+.cs-page .cs-source, .acr-page .cs-source { margin: 14px 0; font-size: 14px; }
+.cs-page .cs-muted { color: #7f8c8d; }
+.cs-page .cs-settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; margin: 16px 0; }
+.cs-page .cs-settings label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; color: #2c3e50; }
+.cs-page .cs-settings select, .cs-page .cs-settings input { padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; min-width: 120px; }
+.cs-page .cs-ok { color: #1e8449; font-weight: 600; }
+.cs-page .cs-warn, .cs-done .cs-warn { color: #9a6700; font-weight: 600; }
+.cs-page .cs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; margin: 12px 0 18px; }
+.cs-page .cs-choice { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 2px solid #d5dbdf; border-radius: 8px; background: #fff; cursor: pointer; }
+.cs-page .cs-choice:has(input:checked) { border-color: #1e8449; box-shadow: 0 2px 8px rgba(30, 132, 73, .2); }
+.cs-page .cs-choice-title { font-weight: 700; color: #2c3e50; }
+.cs-page .cs-choice-text { font-size: 12px; color: #5d6d7e; }
+.cs-page .cs-preview { width: 100%; height: auto; border: 1px solid #d5dbdf; background: #fff; }
+.cs-done h3 { margin-top: 0; }
+.cs-done .cs-steps { margin: 10px 0; padding-left: 22px; line-height: 1.6; }
+.cs-done .cs-note { color: #5d6d7e; font-size: 13px; }
+.cs-done .cs-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.acr-page .acr-summary { margin: 12px 0; font-size: 14px; }
+.acr-page .acr-warnings, .cs-done .acr-warnings { margin: 10px 0; padding: 8px 12px; border: 1px solid #f5d7a1; border-radius: 6px; background: #fff8ec; font-size: 13px; }
+.acr-page .acr-warnings summary, .cs-done .acr-warnings summary { font-weight: 600; color: #9a6700; cursor: pointer; }
+.acr-page .acr-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.acr-page .acr-table th, .acr-page .acr-table td { padding: 6px 8px; border-bottom: 1px solid #eaeded; text-align: left; vertical-align: top; }
+.acr-page .acr-table .acr-group-first td { border-top: 2px solid #aab7b8; }
+.acr-page .acr-code .pl-courier-tag { margin-left: 6px; }
+.acr-page .acr-count { font-size: 16px; text-align: center; }
+.acr-page .acr-muted { color: #95a5a6; font-size: 12px; }

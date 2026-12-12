@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+{% from '_nav.html' import nav with context %}
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ACR Labels</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+    {{ nav('📦 Generate Labels', url_for('create_packing_labels')) }}
+
+    <div id="loading-overlay">
+        <div class="spinner"></div>
+        <div id="loading-text">Processing...</div>
+    </div>
+
+    <div class="container pl-page acr-page">
+        <h1>📦 Generate Labels</h1>
+        {# The two kinds of labels this page makes (packing_labels.html has the same switch) #}
+        <nav class="pl-layout-switch pl-group-switch" aria-label="Kind of labels">
+            <a href="{{ url_for('create_packing_labels') }}" class="pl-layout-option">
+                <strong>Packing labels</strong><small>A4 labels per pack, courier CSV, stitching</small></a>
+            <a href="{{ url_for('acr_labels_page') }}" class="pl-layout-option" aria-current="page">
+                <strong>ACR labels</strong><small>Zebra 4.09 × 5.71″, a column per item</small></a>
+        </nav>
+        <div class="pl-top-links">
+            <a href="/" class="nav-link">← Home</a>
+            {% if groups or done or error %}<span class="divider">|</span><a href="{{ url_for('acr_labels_page') }}" class="nav-link-reset">↻ Start over</a>{% endif %}
+        </div>
+
+        {% if error %}
+        <div class="blueprint-card blueprint-error pl-page-error" role="alert">
+            <h4 class="pl-page-error-title">❌ Could not make the labels</h4>
+            <p class="pl-page-error-text">{{ error }}</p>
+        </div>
+        {% endif %}
+
+        {% if done %}
+        <div class="blueprint-card cs-done" role="status">
+            <h3>✅ {{ info.labels }} ACR label{{ '' if info.labels == 1 else 's' }}: {{ out_name }}</h3>
+            <p>Print on the Zebra GK420d: Printing Preferences → Paper Format <strong>portrait</strong>, inch, Width <strong>4.09</strong>, Height <strong>5.71</strong>; print at <strong>Actual size / 100%</strong>, not "Fit". Test-print page 1 first. Labels with several columns are turned sideways on the page.</p>
+            {% if warnings %}
+            <details class="acr-warnings" open><summary>⚠ {{ warnings|length }} thing{{ '' if warnings|length == 1 else 's' }} to check (the labels were still made)</summary>
+                <ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>
+            {% endif %}
+            <p class="cs-actions">
+                <a class="btn-file open" href="{{ url_for('open_local_file', folder_name=folder, filename=out_name) }}">📂 Open</a>
+                <a class="btn-file download" href="{{ url_for('download_file', folder_name=folder, filename=out_name) }}">⬇️ Download</a>
+                <a class="btn-file primary" href="{{ url_for('cut_stack_page', folder=folder, file=out_name) }}" title="Print several of these labels on each A4 / A3 sheet and cut them">✂️ Open in Cut &amp; Stack</a>
+            </p>
+        </div>
+        {% endif %}
+
+        {% if not groups and not done %}
+        <div class="instructions-box pl-instructions">
+            <h4 class="instructions-title">⚠️ Requirements</h4>
+            <ul class="instructions-list">
+                <li><strong>Column A names the rows</strong> (any order): Job Number, ACR Code, Size, Quantity, Description, Item Number, Bulk, and Artwork for the pictures. From column B on, a column per item.</li>
+                <li><strong>A column on its own:</strong> one label per unit, each "Qty: 1".</li>
+                <li><strong>ACR Code merged across columns:</strong> those columns are one group, printed together on one label, side by side as in the sheet. The group's smallest quantity is how many labels: B 6, C 12, D 24 → 6 labels of B 1, C 2, D 4. A quantity that doesn't split evenly is spread out and listed to check; the labels are still made.</li>
+                <li><strong>Quantity merged across columns:</strong> that quantity for each of them.</li>
+                <li><strong>Bulk Y:</strong> one label with the whole quantity.</li>
+                <li><strong>Pictures:</strong> in the Artwork row's cells (in the cell or floating over it), kept in colour. No picture: the space stays blank.</li>
+            </ul>
+        </div>
+        {% endif %}
+
+        {% if not done %}
+        <form method="POST" enctype="multipart/form-data" class="acr-form">
+            {% if filename %}
+            <p class="cs-source">📄 <strong>{{ source_name }}</strong>{% if sheets and sheets|length > 1 %} · tab
+                <select name="sheet" aria-label="Tab">{% for s in sheets %}<option{% if s == sheet %} selected{% endif %}>{{ s }}</option>{% endfor %}</select>
+                <button type="submit" name="preview" value="1" class="pl-btn-small pl-btn-plain">Read this tab</button>{% endif %}</p>
+            <input type="hidden" name="filename" value="{{ filename }}">
+            {% else %}
+            <div class="dropzone">
+                <div class="dropzone-content">
+                    <div class="dropzone-icon">📁</div>
+                    <p class="dropzone-text">Drag & drop the distribution file here</p>
+                    <p class="dropzone-subtext">or click to browse — .xlsx</p>
+                    <p class="dropzone-filename"></p>
+                </div>
+                <input type="file" name="excel_file" class="dropzone-input" accept=".xlsx, .xlsm" required>
+            </div>
+            <button type="submit" name="preview" value="1" class="btn-generate pl-submit">Scan File</button>
+            {% endif %}
+
+            {% if groups %}
+            <p class="acr-summary"><strong>{{ total }} label{{ '' if total == 1 else 's' }}</strong> from {{ groups|length }} group{{ '' if groups|length == 1 else 's' }} · rows read from column A: {% for k, r in rows.items() %}{{ k }} {{ r }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+            {% if warnings %}
+            <details class="acr-warnings" open><summary>⚠ {{ warnings|length }} thing{{ '' if warnings|length == 1 else 's' }} to check (the labels are still made)</summary>
+                <ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>
+            {% endif %}
+            <div class="ab-table-wrap">
+                <table class="acr-table">
+                    <thead><tr><th>ACR code</th><th>Column</th><th>Job</th><th>Item</th><th>Description</th><th>Quantity</th><th>Each label</th><th>Labels</th></tr></thead>
+                    <tbody>
+                    {% for g in groups %}
+                    {% for x in g.columns %}
+                    <tr{% if loop.first %} class="acr-group-first"{% endif %}>
+                        {% if loop.first %}<td rowspan="{{ g.columns|length }}" class="acr-code"><strong>{{ g.acr or '—' }}</strong>{% if g.bulk %}<span class="pl-courier-tag">Bulk</span>{% endif %}</td>{% endif %}
+                        <td>{{ x.letter }}</td>
+                        <td>{{ x.job }}</td>
+                        <td>{{ x.item }}</td>
+                        <td>{{ x.desc }}{% if not x.art %} <span class="acr-muted" title="No picture in its Artwork cell: the space stays blank">(no artwork)</span>{% endif %}</td>
+                        <td>{{ x.qty }}</td>
+                        <td>{{ x.per_label if x.per_label else '—' }}</td>
+                        {% if loop.first %}<td rowspan="{{ g.columns|length }}" class="acr-count"><strong>{{ g.labels }}</strong></td>{% endif %}
+                    </tr>
+                    {% endfor %}
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="project-name-group">
+                <label class="project-name-label" for="project_name">Name this Project / Job:</label>
+                <input type="text" id="project_name" name="project_name" maxlength="60" value="{{ project_name }}" placeholder="{{ source_name.rsplit('.', 1)[0] }}">
+            </div>
+            <button type="submit" name="generate" value="1" class="btn-generate pl-submit">🏷️ Generate {{ total }} ACR label{{ '' if total == 1 else 's' }}</button>
+            {% endif %}
+        </form>
+        {% endif %}
+    </div>
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+</html>

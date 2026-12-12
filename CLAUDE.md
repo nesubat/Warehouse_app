@@ -37,6 +37,10 @@ Code is grouped by feature under `engine/`; `app.py` (routes) stays at the top a
   (official G-NAF / LINZ data), `collectors.py` (who collects from the warehouse and their courier-region colour; Kyle's
   red on yellow, Gessie blue, 'client' green are standard; script.js section 30 copies its rules, change both together).
 - `engine/packing_labels/label_stitcher.py` puts courier labels on packing labels by the code in their Item Ref.
+- `engine/acr_labels/acr_labels.py` ACR labels (Generate Labels' second group, `/acr-labels`): Zebra 4.09 x 5.71" labels
+  from a horizontal file whose column A names the rows; an ACR code merged across columns is one label of them all.
+- `engine/cut_stack/impose.py` Cut & Stack (`/cut-stack`): a PDF imposed N to a sheet in cut-and-stack order, a guide
+  sheet first, crop marks with the guillotine settings.
 - `app.py` routes. Packing Labels, horizontal labels and Courier Import share `_distribution_page(mode)`.
 
 ## Rules that keep labels right
