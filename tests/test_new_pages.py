@@ -114,6 +114,12 @@ def test_only_acr_labels_projects_get_cut_and_stack_on_the_dashboard(client, tmp
     c.post('/acr-labels', data={'filename': upload, 'project_name': 'Spares run', 'generate': '1'}, follow_redirects=True)
     folder = next(d for d in os.listdir(projects) if os.path.isdir(projects / d))
     pdf = next(f for f in os.listdir(projects / folder) if f.startswith('ACR Labels'))
+    # Again and again: each Cut & Stack is a new numbered file beside the labels, and the button still opens the labels
+    for _ in range(2):
+        c.post('/cut-stack', data={'folder': folder, 'file': pdf, 'sheet': 'A3', 'per_sheet': '4', 'fit': 'gap',
+                                   'generate': '1'}, follow_redirects=True)
+    made = sorted(f for f in os.listdir(projects / folder) if f.startswith('Cut and Stack'))
+    assert [f.split(' - ')[0] for f in made] == ['Cut and Stack 1', 'Cut and Stack 2']
     other = projects / 'Packing_job_261213_1200'  # a labels project of another kind: no Cut & Stack
     os.makedirs(other)
     (other / 'Packing Labels Only 1 - J1 - x.pdf').write_bytes(_pdf())

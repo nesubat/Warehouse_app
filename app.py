@@ -1568,8 +1568,11 @@ def dashboard():
                     "csv_missing": next((k for k in CSV_KINDS if k not in csv_kinds), None)
                                    if csv_recipe and len(csv_kinds) == 1 else None,
                     "json_files": json_files,    # Pass the grouped JSON files
-                    # ACR labels projects only: Cut & Stack with their ACR Labels PDFs (newest first)
-                    "acr_pdfs": [f for f in pdf_files if f.startswith("ACR Labels")] if 'acr_labels' in features else [],
+                    # ACR labels projects only: Cut & Stack with the Zebra labels PDF by its generated name ('ACR Labels
+                    # 2 - J… .pdf', the newest), so the button keeps working after every Cut & Stack ('Cut and Stack N
+                    # - …' sits beside it and is never picked)
+                    "acr_pdf": next((f for f in pdf_files if ACR_LABELS_PDF.match(f)), None)
+                               if 'acr_labels' in features else None,
                     # Packing Sheets projects: Generate Labels from a Final file, the Label Shuffler with its Signature Links
                     **dict(zip(('final_files', 'signature_file'),
                                _sheet_outputs(folder_path, files) if 'sheets' in kinds else ([], None))),
@@ -3306,6 +3309,9 @@ def courier_logo(group_id):
 # A PDF's pages imposed N to a sheet so the cut stack, piles stacked 1 on 2 on 3 ..., reads in order. Preview first:
 # at 100% with a gap when the pages fit, else the choices (butted, scaled, fewer to a sheet), each shown as its first
 # sheet. The PDF comes from an upload or from a project (ACR labels' "Open in Cut & Stack"): ?folder=…&file=….
+
+# The PDF ACR labels Generate writes: 'ACR Labels 1 - J483074 - Spares run - 261213_1242.pdf' (numbered_name)
+ACR_LABELS_PDF = re.compile(r'ACR Labels \d+ - .+\.pdf$', re.I)
 
 CUT_FITS = {'gap': "100%, with a gap", 'butted': "100%, butted together (one cut between pages)",
             'scaled': "Scaled down to fit, with a gap", 'fewer': "Fewer to a sheet, at 100% with a gap"}
