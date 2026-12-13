@@ -191,10 +191,10 @@ BOLD = fitz.Font("hebo")  # the pile numbers' font, for their text box's true he
 
 
 def _note_lines(lines, size, width):
-    """The notes word-wrapped to width at this size: [(text, font)], or None when a word alone is wider."""
+    """The notes ([(text, font)]: the title and the guillotine settings bold) word-wrapped to width at this size:
+    [(text, font)], or None when a word alone is wider."""
     out = []
-    for i, line in enumerate(lines):
-        font = "hebo" if i == 0 else "helv"
+    for line, font in lines:
         cur = ''
         for word in line.split():
             trial = f"{cur} {word}".strip()
@@ -245,7 +245,7 @@ def _notes_place(layout, lines, top_room):
             best = (fit, room, inside, score)
     best = best[:3] if best else None
     if best is None:  # too small anywhere: the band, at the least size, as many lines as it takes
-        wrapped = _note_lines(lines, NOTE_LEAST, band.width - 2 * NOTE_PAD) or [(t, "helv") for t in lines]
+        wrapped = _note_lines(lines, NOTE_LEAST, band.width - 2 * NOTE_PAD) or list(lines)
         best = ((NOTE_LEAST, wrapped, band.width, len(wrapped) * NOTE_LEAST * 1.3 + 2 * NOTE_PAD), band, True)
     (size, wrapped, w, h), room, inside = best
     top = room.y0 if inside else room.y0 + (room.height - h) / 2
@@ -263,12 +263,13 @@ def _guide_sheet(doc, layout, sheets, page_count, title):
     rects = cells(layout)
     small = max(5, min(9, rects[0].width / 22))
     top_room = small * 2.6
-    lines = [f"CUT & STACK GUIDE - {title}" if title else "CUT & STACK GUIDE",
-             f"{page_count} pages, {layout['per_sheet']} to a sheet, {per} sheet{'s' if per != 1 else ''} + this guide."
-             f" Pages at {layout['scale'] * 100:.0f}%, {'gap ' + format(layout['gap'] / MM, 'g') + ' mm' if layout['gap'] else 'butted'}.",
-             *_guillotine_lines(layout),
-             "3. Stack: pile 1 on top of pile 2, that on pile 3 ... (this guide's numbers are on top of each pile).",
-             "The numbers are exact in the file; a printer can shift the print 1-2 mm. Test-cut the first sheet and follow the marks."]
+    # The title and the guillotine settings (the numbers to key in) in bold
+    lines = [(f"CUT & STACK GUIDE - {title}" if title else "CUT & STACK GUIDE", "hebo"),
+             (f"{page_count} pages, {layout['per_sheet']} to a sheet, {per} sheet{'s' if per != 1 else ''} + this guide."
+              f" Pages at {layout['scale'] * 100:.0f}%, {'gap ' + format(layout['gap'] / MM, 'g') + ' mm' if layout['gap'] else 'butted'}.", "helv"),
+             *[(line, "hebo") for line in _guillotine_lines(layout)],
+             ("3. Stack: pile 1 on top of pile 2, that on pile 3 ... (this guide's numbers are on top of each pile).", "helv"),
+             ("The numbers are exact in the file; a printer can shift the print 1-2 mm. Test-cut the first sheet and follow the marks.", "helv")]
     box, size, wrapped, inside = _notes_place(layout, lines, top_room)
     for k, rect in enumerate(rects):
         first, last = k * per + 1, min((k + 1) * per, page_count)
@@ -344,8 +345,9 @@ def page_size(src_pdf):
         src.close()
 
 
-def preview_png(src_pdf, layout, dpi=50):
-    """The first sheet of pages (after the guide) as a PNG, to decide before generating."""
+def preview_png(src_pdf, layout, dpi=50, jpeg=False):
+    """The first sheet of pages (after the guide) as a PNG (or a JPEG: a quarter of the size for a sharp, big preview),
+    to decide before generating."""
     src = _open(src_pdf)
     template = _template(layout)
     out = fitz.open()
@@ -356,7 +358,8 @@ def preview_png(src_pdf, layout, dpi=50):
             page.show_pdf_page(rect, src, index, rotate=layout['turn'])
         else:
             page.draw_rect(rect, color=(0.8, 0.8, 0.8), width=0.5, dashes="[3 3] 0")
-    png = page.get_pixmap(dpi=dpi).tobytes("png")
+    pix = page.get_pixmap(dpi=dpi)
+    png = pix.tobytes("jpeg", jpg_quality=82) if jpeg else pix.tobytes("png")
     for doc in (out, template, src):
         doc.close()
     return png

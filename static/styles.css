@@ -2323,8 +2323,12 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .cs-page .cs-settings select, .cs-page .cs-settings input { padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; min-width: 120px; }
 .cs-page .cs-ok { color: #1e8449; font-weight: 600; }
 .cs-page .cs-warn, .cs-done .cs-warn { color: #9a6700; font-weight: 600; }
-.cs-page .cs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; margin: 12px 0 18px; }
-.cs-page .cs-choice { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 2px solid #d5dbdf; border-radius: 8px; background: #fff; cursor: pointer; }
+.cs-page .cs-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 12px 0 18px; align-items: start; }
+@media (max-width: 860px) { .cs-page .cs-grid { grid-template-columns: minmax(0, 1fr); } }
+.cs-page .cs-choice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; row-gap: 4px; align-items: center; padding: 12px; border: 2px solid #d5dbdf; border-radius: 8px; background: #fff; cursor: pointer; }
+.cs-page .cs-choice input[type="radio"] { grid-row: 1 / span 2; width: 18px; height: 18px; margin: 0; accent-color: #1e8449; }
+.cs-page .cs-choice .cs-choice-title, .cs-page .cs-choice .cs-choice-text { grid-column: 2; }
+.cs-page .cs-choice .cs-preview { grid-column: 1 / -1; margin-top: 8px; max-height: 85vh; object-fit: contain; }
 .cs-page .cs-choice:has(input:checked) { border-color: #1e8449; box-shadow: 0 2px 8px rgba(30, 132, 73, .2); }
 .cs-page .cs-choice-title { font-weight: 700; color: #2c3e50; }
 .cs-page .cs-choice-text { font-size: 12px; color: #5d6d7e; }

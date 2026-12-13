@@ -3406,10 +3406,11 @@ def cut_stack_page():
                 continue  # at 100% with the gap it fits: nothing else to choose
             if key == 'fewer' and layout['per_sheet'] == per_sheet:
                 continue
-            png = cut_preview(path, layout, dpi=40)
+            # Big enough to check the pages on it: 100 dpi (as wide as its card), a JPEG to keep the page light
+            png = cut_preview(path, layout, dpi=100, jpeg=True)
             choices.append({'key': key, 'label': CUT_FITS[key], 'text': cut_describe(layout),
                             'per_sheet': layout['per_sheet'], 'scale': round(layout['scale'] * 100),
-                            'image': "data:image/png;base64," + base64.b64encode(png).decode('ascii')})
+                            'image': "data:image/jpeg;base64," + base64.b64encode(png).decode('ascii')})
         if not choices:
             raise ImposeError(f"{per_sheet} pages of {context['page_mm'][0]} x {context['page_mm'][1]} mm don't go on {sheet} "
                               f"in any way: choose a bigger sheet or fewer to a sheet.")

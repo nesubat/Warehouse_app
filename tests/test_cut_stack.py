@@ -83,7 +83,7 @@ def test_the_page_previews_the_choices_and_makes_the_pdf_in_a_project(client):
                                    'per_sheet': '4', 'gap': '4', 'preview': '1'},
                content_type='multipart/form-data', follow_redirects=True)
     html = r.get_data(as_text=True)
-    assert "don't fit on A4 at 100%" in html and 'value="scaled"' in html and 'data:image/png;base64,' in html
+    assert "don't fit on A4 at 100%" in html and 'value="scaled"' in html and 'data:image/jpeg;base64,' in html
     upload = next(f for f in os.listdir(projects) if f.startswith('cutstack_'))
     r = c.post('/cut-stack', data={'upload': upload, 'sheet': 'A4', 'per_sheet': '4', 'gap': '4', 'fit': 'scaled',
                                    'generate': '1'}, follow_redirects=True)
@@ -155,3 +155,15 @@ def test_the_guide_notes_are_readable_and_touch_no_other_text_from_a6_to_small_c
         notes = [s for s in spans if box.contains(fitz.Rect(s['bbox']))]
         assert notes and min(s['size'] for s in notes) >= 9, (size, sheet, n)  # readable
         assert not [s['text'] for s in spans if s not in notes and (box & fitz.Rect(s['bbox'])).get_area() > 0.5], (size, sheet, n)
+
+
+def test_the_guillotine_settings_are_bold_and_the_preview_is_big_enough_to_check(tmp_path):
+    layout = I.layouts((90 * I.MM, 120 * I.MM), I.SHEETS['A4'], 4)['gap']
+    I.impose(_pdf(4, 90, 120), str(tmp_path / 'b.pdf'), layout, 'Job')
+    spans = [s for b in fitz.open(tmp_path / 'b.pdf')[0].get_text('dict')['blocks'] for line in b.get('lines', [])
+             for s in line['spans']]
+    settings = [s for s in spans if 'back gauge' in s['text'] or s['text'].strip().endswith(' mm')]
+    assert settings and all('Bold' in s['font'] for s in settings)  # the numbers to key in
+    assert not any('Bold' in s['font'] for s in spans if s['text'].startswith('3. Stack'))  # the rest plain
+    image = fitz.Pixmap(I.preview_png(_pdf(4, 90, 120), layout, dpi=100, jpeg=True))
+    assert image.width >= 800  # A4 at 100 dpi: sharp across its card

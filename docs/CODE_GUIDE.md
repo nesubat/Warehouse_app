@@ -1923,7 +1923,8 @@ with the gap). `MARGIN_MM` is kept on every side for the printer's edge and the 
 sheet s is page k * S + s, so pile k holds pages kS+1 .. (k+1)S and the piles stack in order. `impose` writes the guide
 sheet (each position's pile number and pages; the instructions as big as they fit, up to 11 pt and wrapped, in the
 bottom or top margin, or across the first row of positions when that gives clearly bigger type, with that row's
-numbers smaller below them, each number's whole text box clear of them: `_notes_place`) then the sheets. Default gap
+numbers smaller below them, each number's whole text box clear of them: `_notes_place`; the title and the
+guillotine settings bold) then the sheets. Default gap
 2 mm (`GAP_MM`). `_open` trims each source page's resources to what it
 draws (some PDFs give every page all the file's fonts and images, and every page or text added to a sheet scanned
 them all again: 42 s for a 175-page file, under a second now). The crop marks and their bold mm numbers (`_marks`:
@@ -1932,7 +1933,8 @@ collide; the height numbers upright) are drawn once (`_template`) and every shee
 on top. Saved with `save_for_print`.
 `cut_lines` gives the cuts; the guide lists them largest first (each cut takes the far piece off). The page (app.py
 `cut_stack_page`): upload (kept as `projects/cutstack_<time>_<name>`) or `?folder=&file=` (a project's PDF), Preview
-(each choice's first sheet as a PNG, `preview_png`), Generate into a project (`cut_stack`). Tests: tests/test_cut_stack.py.
+(each choice's first sheet at 100 dpi as a JPEG, `preview_png(jpeg=True)`, two cards a row at most, each preview as
+wide as its card), Generate into a project (`cut_stack`). Tests: tests/test_cut_stack.py.
 
 ## 11. `templates/*.html` — The Web Pages
 
