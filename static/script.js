@@ -4861,3 +4861,22 @@ document.addEventListener('DOMContentLoaded', function () {
         if (button) select.form.requestSubmit(button);
     }));
 });
+
+// =========================================
+// 34. HOME: the tool tiles spread evenly
+// =========================================
+// As many tiles a row as fit (200 px each at least), then the rows made as even as they can be: 5 tiles on a row of
+// 4 is 3 + 2, not 4 + 1. Worked out again whenever the window changes size.
+document.addEventListener('DOMContentLoaded', function () {
+    const grid = document.querySelector('.portal-grid');
+    if (!grid) return;
+    const tiles = grid.querySelectorAll('.portal-card').length;
+    const MIN = 200, GAP = 24;
+    const spread = () => {
+        const fit = Math.max(1, Math.floor((grid.clientWidth + GAP) / (MIN + GAP)));
+        const rows = Math.ceil(tiles / Math.min(fit, tiles));
+        grid.style.setProperty('--cols', String(Math.ceil(tiles / rows)));
+    };
+    spread();
+    window.addEventListener('resize', spread);
+});

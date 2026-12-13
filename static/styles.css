@@ -2378,3 +2378,10 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 /* Dashboard: Cut & Stack on an ACR labels project (index.html) */
 .btn-cutstack { background-color: #16a085; color: #fff; text-decoration: none; padding: 10px 15px; border-radius: 5px; font-weight: bold; border: none; cursor: pointer; font-size: inherit; }
 .btn-cutstack:hover { background-color: #117a65; }
+
+/* Home tiles spread evenly (script.js section 34 sets --cols: as many as fit, then the rows as even as they go,
+   5 tiles -> 5, 3 + 2 or 2 + 2 + 1); every tile the same width, a shorter row centred */
+.portal-grid { --cols: 4; display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; }
+.portal-grid .portal-card { flex: 0 0 calc((100% - (var(--cols) - 1) * 24px) / var(--cols)); max-width: 260px; min-width: 0; aspect-ratio: auto; min-height: 260px; }
+.portal-card.cut-card { border-top-color: #c0392b; }
+@media (max-width: 520px) { .portal-grid { gap: 12px; } .portal-grid .portal-card { flex-basis: calc((100% - 12px) / 2); min-height: 0; } }
