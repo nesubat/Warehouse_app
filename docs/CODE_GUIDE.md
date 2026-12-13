@@ -1881,7 +1881,7 @@ Packs at one address for different people go on one pallet, booked outside the c
 - **Report**: `pallet_summary()` -> "Pallets - no courier CSV entry by design" and a fact per pallet; not counted as
   left out. Stitch Labels' page counts them as "on a pallet".
 - **Preview**: `_pallet_order` (app.py) puts a set's rows together in number order, where the first was (not when one
-  is in a same-receiver group), under a `.pl-pallet-row` amber banner (address, people, packs, Combine all / Split
+  is in a same-receiver group), under a `.pl-pallet-row` amber banner (address, people, packs, Combine to make pallets / Split
   all). Every row has a `.pl-pallet-switch` (on: its address's pallet if one of its people is on one, else a new
   token) and, when on, a `.pl-pallet-pick` (every pallet, New pallet). Section 32 `paint` numbers pallets as Generate
   does, colours the rows, banners and switches, and shows `.pl-pallet-mixed` when a pallet's rows differ in

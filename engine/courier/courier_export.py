@@ -880,7 +880,10 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
             warnings.append(f"{group[0]['destination']['receiver']} has {len(group)} different addresses: "
                             + " · ".join(f"#{c['number']} {one_line(c['destination'])}" for c in group))
     for street, group in by_street.items():
-        if street and len(group) > 1:
+        # Only when the suburb or postcode really differ (one is likely a typo). Several receivers at one identical
+        # address are normal (shops in one centre): the preview's same-address banner offers to combine them on a pallet
+        places = {(_address_key(c['destination']['suburb']), _norm(c['destination']['postcode'])) for c in group}
+        if street and len(group) > 1 and len(places) > 1:
             warnings.append("Same street, different suburb/postcode: "
                             + " · ".join(f"#{c['number']} {one_line(c['destination'])}" for c in group))
     return cons, cartons, warnings

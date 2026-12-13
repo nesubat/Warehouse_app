@@ -502,7 +502,7 @@
                         </tr>
                         {% endif %}
                         {# Several people at one address (each their own consignment): kept together under this banner, which
-                           suggests one pallet. Each row's Pallet switch puts it on or takes it off; Combine all / Split all do
+                           suggests one pallet. Each row's Pallet switch puts it on or takes it off; Combine to make pallets / Split all do
                            every row. On it: no courier CSV entry, and each label's courier box gets the pallet's colour,
                            PALLET 1 and PACK 3 OF 5 (script.js section 32) #}
                         {% set ps = c.pallet_set %}
@@ -516,10 +516,10 @@
                                         <strong class="pl-pallet-name">Same address · {{ ps.people|length }} people</strong>
                                         <span class="pl-pallet-count">· {{ ps.boxes }} box{{ '' if ps.boxes == 1 else 'es' }}</span>
                                         <span class="pl-pallet-where">{{ ps.where }}</span>
-                                        <span class="pl-pallet-ask">Going on one pallet? Combine them, or switch <strong>Pallet</strong> on for the rows that go (any row can join any pallet with its picker).</span>
+                                        <span class="pl-pallet-ask">Going on one pallet? Combine them to make a pallet, or switch <strong>Pallet</strong> on for the rows that go (any row can join any pallet with its picker).</span>
                                         <span class="pl-pallet-note" hidden>On the pallet: no courier CSV entry, book it separately. Their labels' courier box shows this colour, <span class="pl-pallet-note-name"></span> and the pack number.</span>
                                     </span>
-                                    <button type="button" class="pl-btn-small pl-pallet-group" title="Put every row below on one pallet">Combine all</button>
+                                    <button type="button" class="pl-btn-small pl-pallet-group" title="Put every row below on one pallet">Combine to make pallets</button>
                                     <button type="button" class="pl-btn-small pl-btn-plain pl-pallet-ungroup" title="Take every row below off the pallet: each is its own consignment again" hidden>Split all</button>
                                 </div>
                             </td>

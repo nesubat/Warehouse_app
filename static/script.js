@@ -4724,7 +4724,7 @@ document.addEventListener('DOMContentLoaded', function () {
 // Every row has a Pallet switch. On, a picker beside it says which pallet it's on: another pallet moves it there, New
 // pallet starts one. The rows on one pallet share a token in their edits ('pallet': the id of the row that started it;
 // courier_export.pallet_token), so a pallet can hold any rows, at any address (a note says so when they differ).
-// Several people at one address are kept together under a banner suggesting a pallet: Combine all / Split all. The
+// Several people at one address are kept together under a banner suggesting a pallet: Combine to make pallets / Split all. The
 // server leaves pallets out of the courier CSV and draws their labels; here they're numbered as Generate numbers them
 // (by their lowest consignment number), each in its colour of collectors.PALLET_PALETTE, so the colour seen is the one
 // printed. A consignment collected from the warehouse is never on a pallet.
