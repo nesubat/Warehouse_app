@@ -3450,7 +3450,7 @@ def _acr_view(data):
     for g in data['groups']:
         first = g['labels'][0] if g['labels'] else {}
         groups.append({'where': g['where'], 'acr': g['acr'], 'bulk': g['bulk'], 'labels': len(g['labels']),
-                       'notes': g['notes'],
+                       'notes': g['notes'], 'shared_qty': g.get('shared_qty', False),
                        'columns': [{'letter': x['letter'], 'job': x['job'], 'desc': x['desc'], 'item': x['item'],
                                     'qty': qty_text(x['qty'], x['unit']) if x['qty'] is not None else (x['qty_text'] or '-'),
                                     'per_label': qty_text(first[x['letter']], x['unit']) if x['letter'] in first else '',

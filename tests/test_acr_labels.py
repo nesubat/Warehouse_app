@@ -97,10 +97,13 @@ def test_the_page_previews_then_generates_into_a_project_with_cut_and_stack_next
         html = c.post('/acr-labels', data={'excel_file': (f, 'Spares J483074.xlsx'), 'preview': '1'},
                       content_type='multipart/form-data', follow_redirects=True).get_data(as_text=True)
     assert '21 labels' in html and "doesn&#39;t split evenly" in html
+    # ACR 7000's quantity is merged over G-H in the sheet: merged in the table too, and said once on the label
+    assert html.count('once on the label') == 1 and 'rowspan="2" class="acr-num acr-merged"' in html
     upload = next(f for f in os.listdir(projects) if f.startswith('acr_'))
     html = c.post('/acr-labels', data={'filename': upload, 'project_name': 'Spares run', 'generate': '1'},
                   follow_redirects=True).get_data(as_text=True)
-    assert '21 ACR labels' in html and 'Open in Cut &amp; Stack' in html
+    assert 'ACR Labels Generated!' in html and '21 labels from' in html and 'Open in Cut &amp; Stack' in html
+    assert 'Process Another File' in html and 'View on Dashboard' in html  # as Generate Labels' finished page
     folder = next(d for d in os.listdir(projects) if os.path.isdir(projects / d))
     files = os.listdir(projects / folder)
     out = next(f for f in files if f.startswith('ACR Labels 1 - J483074'))
@@ -216,3 +219,30 @@ def test_the_page_has_open_excel_and_update_previews_and_generate_closes_excel(c
     upload = next(f for f in os.listdir(projects) if f.startswith('acr_') and os.path.isfile(projects / f))
     html = c.post('/acr-labels', data={'filename': upload, 'generate': '1'}, follow_redirects=True).get_data(as_text=True)
     assert 'in the middle of editing a cell' in html and upload in os.listdir(projects)  # nothing made, file kept
+
+
+def test_a_group_of_five_is_two_rows_of_three_and_two_centred_and_the_same_width(tmp_path):
+    import openpyxl
+    from engine.acr_labels.acr_labels import arrangement
+    assert [arrangement(n) for n in (1, 4, 5, 6, 7, 9, 10)] == [[1], [4], [3, 2], [3, 3], [4, 3], [3, 3, 3], [4, 3, 3]]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r, name in enumerate(['Job Number', 'ACR Code', 'Description', 'Quantity', 'Item Number'], 1):
+        ws.cell(r, 1, name)
+    for i, col in enumerate('BCDEF'):
+        ws[f'{col}1'], ws[f'{col}3'], ws[f'{col}5'] = f'J1-0{i}', f'Item {col}', 18 + i
+    ws['B2'], ws['B4'] = '23470', '5 sets'
+    ws.merge_cells('B2:F2')
+    ws.merge_cells('B4:F4')
+    wb.save(tmp_path / 'five.xlsx')
+    generate_acr_labels(read_acr(str(tmp_path / 'five.xlsx')), str(tmp_path / 'five.pdf'))
+    page = fitz.open(tmp_path / 'five.pdf')[0]
+    # Turned sideways on the page: across the label is down the page (y), its rows are across the page (x)
+    spots = {n: page.search_for(f"Item No: {n}")[0] for n in range(18, 23)}
+    first, second = [spots[n] for n in (18, 19, 20)], [spots[n] for n in (21, 22)]
+    assert len({round(r.x0) for r in first}) == 1 and len({round(r.x0) for r in second}) == 1  # two rows
+    middle = lambda rs: sum((r.y0 + r.y1) / 2 for r in rs) / len(rs)  # noqa: E731
+    assert abs(middle(first) - middle(second)) < 2  # the row of two centred under the row of three
+    step = lambda rs: sorted((r.y0 + r.y1) / 2 for r in rs)  # noqa: E731
+    gaps = [b - a for rs in (first, second) for a, b in zip(step(rs), step(rs)[1:])]
+    assert max(gaps) - min(gaps) < 2  # every column the same width

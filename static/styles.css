@@ -2353,3 +2353,20 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 
 /* ACR labels: a warning about the file open in Excel */
 .acr-page .cs-warn { color: #9a6700; font-weight: 600; }
+
+/* ACR labels table: the code and the numbers centred; a quantity merged in the sheet shown merged */
+.acr-page .acr-table .acr-num, .acr-page .acr-table .acr-code, .acr-page .acr-table .acr-count { text-align: center; vertical-align: middle; }
+.acr-page .acr-table .acr-merged { background: #f4f9fd; border-left: 1px solid #d6eaf8; border-right: 1px solid #d6eaf8; }
+.acr-page .acr-merged-note { display: block; margin-top: 2px; color: #7f8c8d; font-size: 11px; font-weight: 400; }
+
+/* The finished pages of ACR labels and Cut & Stack, laid out as Generate Labels' (.success-box) */
+.acr-done .acr-print-hint { color: #5d6d7e; font-size: 14px; max-width: 760px; margin: 8px auto; }
+.acr-done .acr-warnings, .acr-done .acr-skipped, .cs-done .cs-steps, .cs-done .cs-note, .cs-done .cs-warn { text-align: left; }
+.cs-done .cs-steps { max-width: 760px; margin: 12px auto; }
+.cs-done .cs-note { max-width: 760px; margin: 8px auto; }
+.acr-done .acr-skipped { background: #fff; }
+.success-actions .btn-cut { background: #e67e22; color: #fff; border: none; }
+.success-actions .btn-cut:hover { background: #ca6f1e; }
+/* Their buttons: the title, and the small line under it (not run into it) */
+.acr-done .success-actions .btn-action, .cs-done .success-actions .btn-action { flex-direction: column; gap: 3px; }
+.acr-done .success-actions .btn-action br, .cs-done .success-actions .btn-action br { display: none; }

@@ -88,7 +88,7 @@ def test_the_page_previews_the_choices_and_makes_the_pdf_in_a_project(client):
     r = c.post('/cut-stack', data={'upload': upload, 'sheet': 'A4', 'per_sheet': '4', 'gap': '4', 'fit': 'scaled',
                                    'generate': '1'}, follow_redirects=True)
     html = r.get_data(as_text=True)
-    assert 'Imposed:' in html
+    assert 'Cut &amp; Stack PDF Ready!' in html and 'Impose Another PDF' in html
     folder = next(d for d in os.listdir(projects) if os.path.isdir(projects / d))
     out = next(f for f in os.listdir(projects / folder) if f.startswith('Cut and Stack 1'))
     assert len(fitz.open(projects / folder / out)) == 1 + 2  # the guide and 2 sheets
@@ -136,3 +136,22 @@ def test_the_cut_measurements_are_bold_and_readable(tmp_path):
     spans = [s for b in fitz.open(tmp_path / 'm.pdf')[1].get_text('dict')['blocks'] for line in b.get('lines', [])
              for s in line['spans'] if s['text'].strip() in {f"{x:g}" for x in I.cut_lines(layout)[0] + I.cut_lines(layout)[1]}]
     assert spans and all(s['size'] >= 7 and 'Bold' in s['font'] for s in spans)
+
+
+def test_the_guide_notes_are_readable_and_touch_no_other_text_from_a6_to_small_cards(tmp_path):
+    """The notes take the biggest type that fits (up to 11 pt, wrapped as needed), in a margin or across the first row
+    with that row's numbers below them; no other text on the guide is touched."""
+    assert I.GAP_MM == 2
+    for size, sheet, n in (((105, 148), 'A4', 4), ((105, 148), 'A5', 2), ((50, 70), 'A4', 16), ((105, 148), 'A3', 8),
+                           ((90, 120), 'A4', 4), ((30, 40), 'A4', 30)):
+        options = I.layouts((size[0] * I.MM, size[1] * I.MM), I.SHEETS[sheet], n)
+        layout = options['gap'] or options['butted'] or options['scaled']
+        out = tmp_path / f'r{size[0]}_{sheet}_{n}.pdf'
+        I.impose(_pdf(20, *size), str(out), layout, 'Job')
+        guide = fitz.open(out)[0]
+        spans = [s for b in guide.get_text('dict')['blocks'] for line in b.get('lines', []) for s in line['spans']
+                 if s['text'].strip()]
+        box = next(d['rect'] for d in guide.get_drawings() if d.get('fill') == (1.0, 1.0, 1.0))
+        notes = [s for s in spans if box.contains(fitz.Rect(s['bbox']))]
+        assert notes and min(s['size'] for s in notes) >= 9, (size, sheet, n)  # readable
+        assert not [s['text'] for s in spans if s not in notes and (box & fitz.Rect(s['bbox'])).get_area() > 0.5], (size, sheet, n)

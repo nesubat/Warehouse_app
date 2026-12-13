@@ -1902,7 +1902,8 @@ every column's quantity; else the smallest quantity is the number of labels and 
 them (uneven: a note in `warnings`, never an error). Pictures come from `extract_rich_value_images` and floating pictures
 (`_floating_image_cell`), in the Artwork row. `generate_acr_labels(data, out)` draws each distinct label once
 (`_single`: the acrlabelszebra skill's layout, the ACR SKU moved under the artwork; `_design`: a group's columns side
-by side on a landscape page, the ACR SKU across the bottom; `shared_qty`: one quantity cell merged over all the
+by side on a landscape page in rows of `arrangement(n)` (as even as PER_ROW allows: 5 -> 3 + 2), every column the same
+width and a shorter row centred, the ACR SKU across the bottom; `shared_qty`: one quantity cell merged over all the
 group's columns, so one Qty line above the ACR SKU instead of one per column). The page has the Open Excel / Update
 Previews bar (`_open_excel.html`, form `acr-form`); each read saves the open Excel copy first (`save_if_open_elsewhere`)
 and Generate closes it (`close_if_open_elsewhere`) and puts
@@ -1920,8 +1921,10 @@ project (`project_record` feature `acr_labels`), and a link to Cut & Stack with 
 with the gap), `butted` (100%, gap 0), `scaled` (shrunk with the gap, never enlarged), `fewer` (the most under n at 100%
 with the gap). `MARGIN_MM` is kept on every side for the printer's edge and the marks. `slot_pages`: position k of
 sheet s is page k * S + s, so pile k holds pages kS+1 .. (k+1)S and the piles stack in order. `impose` writes the guide
-sheet (each position's pile number and pages; the instructions in the bottom or top margin, else in pile 1's position
-with the numbers below them: `_notes_place`) then the sheets. `_open` trims each source page's resources to what it
+sheet (each position's pile number and pages; the instructions as big as they fit, up to 11 pt and wrapped, in the
+bottom or top margin, or across the first row of positions when that gives clearly bigger type, with that row's
+numbers smaller below them, each number's whole text box clear of them: `_notes_place`) then the sheets. Default gap
+2 mm (`GAP_MM`). `_open` trims each source page's resources to what it
 draws (some PDFs give every page all the file's fonts and images, and every page or text added to a sheet scanned
 them all again: 42 s for a 175-page file, under a second now). The crop marks and their bold mm numbers (`_marks`:
 a page's left / top cut numbered towards its middle, the other cut the other way, so the two cuts of a gap don't

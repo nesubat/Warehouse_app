@@ -31,8 +31,9 @@
         {% endif %}
 
         {% if done %}
-        <div class="blueprint-card cs-done" role="status">
-            <h3>✅ Imposed: {{ out_name }}</h3>
+        {# As Generate Labels' finished page (packing_labels.html) #}
+        <div class="success-box cs-done" role="status">
+            <h2 class="success-title">🎉 Cut &amp; Stack PDF Ready!</h2>
             <p>{{ info.pages }} pages on {{ info.sheets }} sheet{{ '' if info.sheets == 1 else 's' }} ({{ layout_text }}), plus the guide sheet first{% if info.blanks %}; {{ info.blanks }} position{{ '' if info.blanks == 1 else 's' }} left blank on the last sheets{% endif %}.</p>
             {% if info.size_warning %}<p class="cs-warn">⚠ {{ info.size_warning }}</p>{% endif %}
             <ol class="cs-steps">
@@ -42,10 +43,15 @@
                 <li><strong>Stack</strong> pile 1 on pile 2, that on pile 3 … The guide's numbers are on top of each pile.</li>
             </ol>
             <p class="cs-note">The settings are exact in the file, and each sheet's crop marks carry them too. A printer can shift or skew the print by 1–2 mm: test-cut the first sheet, and where the numbers and the marks disagree, follow the marks.</p>
-            <p class="cs-actions">
-                <a class="btn-file open" href="{{ url_for('open_local_file', folder_name=folder, filename=out_name) }}">📂 Open</a>
-                <a class="btn-file download" href="{{ url_for('download_file', folder_name=folder, filename=out_name) }}">⬇️ Download</a>
-            </p>
+            <div class="success-actions actions-grid">
+                <a href="{{ url_for('download_file', folder_name=folder, filename=out_name) }}" class="tooltip-btn btn-action btn-download pdf-btn" data-title="{{ out_name }}">📄 Download the PDF<br><span class="download-sub">{{ out_name[:25] }}{% if out_name|length > 25 %}...{% endif %}</span></a>
+                <a href="{{ url_for('open_local_file', folder_name=folder, filename=out_name) }}" class="btn-action btn-download">📂 Open the PDF<br><span class="download-sub">on this computer</span></a>
+            </div>
+            <div class="success-nav">
+                <a href="{{ url_for('cut_stack_page') }}" class="nav-bottom-link1">← Impose Another PDF</a>
+                <span class="divider">|</span>
+                <a href="/#dashboard-section" class="nav-bottom-link2">🏠 View on Dashboard</a>
+            </div>
         </div>
         {% endif %}
 

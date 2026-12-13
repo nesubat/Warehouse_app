@@ -38,9 +38,11 @@
         {% endif %}
 
         {% if done %}
-        <div class="blueprint-card cs-done" role="status">
-            <h3>✅ {{ info.labels }} ACR label{{ '' if info.labels == 1 else 's' }}: {{ out_name }}</h3>
-            <p>Print on the Zebra GK420d: Printing Preferences → Paper Format <strong>portrait</strong>, inch, Width <strong>4.09</strong>, Height <strong>5.71</strong>; print at <strong>Actual size / 100%</strong>, not "Fit". Test-print page 1 first. Labels with several columns are turned sideways on the page.</p>
+        {# As Generate Labels' finished page (packing_labels.html): what was made, what to check, the files, where next #}
+        <div class="success-box acr-done" role="status">
+            <h2 class="success-title">🎉 ACR Labels Generated!</h2>
+            <p>{{ info.labels }} label{{ '' if info.labels == 1 else 's' }} from {{ source_name }}, saved to a new project folder.</p>
+            <p class="acr-print-hint">Print on the Zebra GK420d: Printing Preferences → Paper Format <strong>portrait</strong>, inch, Width <strong>4.09</strong>, Height <strong>5.71</strong>; print at <strong>Actual size / 100%</strong>, not "Fit". Test-print page 1 first. Labels with several columns are turned sideways on the page.</p>
             {% if warnings %}
             <details class="acr-warnings" open><summary>⚠ {{ warnings|length }} thing{{ '' if warnings|length == 1 else 's' }} to check (the labels were still made)</summary>
                 <ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>
@@ -49,11 +51,16 @@
             <details class="acr-skipped"><summary>{{ no_labels|length }} column{{ '' if no_labels|length == 1 else 's' }} with no labels (blank or no quantity)</summary>
                 <ul>{% for w in no_labels %}<li>{{ w }}</li>{% endfor %}</ul></details>
             {% endif %}
-            <p class="cs-actions">
-                <a class="btn-file open" href="{{ url_for('open_local_file', folder_name=folder, filename=out_name) }}">📂 Open</a>
-                <a class="btn-file download" href="{{ url_for('download_file', folder_name=folder, filename=out_name) }}">⬇️ Download</a>
-                <a class="btn-file primary" href="{{ url_for('cut_stack_page', folder=folder, file=out_name) }}" title="Print several of these labels on each A4 / A3 sheet and cut them">✂️ Open in Cut &amp; Stack</a>
-            </p>
+            <div class="success-actions actions-grid">
+                <a href="{{ url_for('download_file', folder_name=folder, filename=out_name) }}" class="tooltip-btn btn-action btn-download pdf-btn" data-title="{{ out_name }}">📄 Download Label PDF<br><span class="download-sub">{{ out_name[:25] }}{% if out_name|length > 25 %}...{% endif %}</span></a>
+                <a href="{{ url_for('open_local_file', folder_name=folder, filename=out_name) }}" class="btn-action btn-download">📂 Open the PDF<br><span class="download-sub">on this computer</span></a>
+                <a href="{{ url_for('cut_stack_page', folder=folder, file=out_name) }}" class="btn-action btn-cut" title="Print several of these labels on each A4 / A3 sheet and cut them">✂️ Open in Cut &amp; Stack<br><span class="download-sub">several to a sheet</span></a>
+            </div>
+            <div class="success-nav">
+                <a href="{{ url_for('acr_labels_page') }}" class="nav-bottom-link1">← Process Another File</a>
+                <span class="divider">|</span>
+                <a href="/#dashboard-section" class="nav-bottom-link2">🏠 View on Dashboard</a>
+            </div>
         </div>
         {% endif %}
 
@@ -114,18 +121,24 @@
             {% endif %}
             <div class="ab-table-wrap">
                 <table class="acr-table">
-                    <thead><tr><th>ACR code</th><th>Column</th><th>Job</th><th>Item</th><th>Description</th><th>Quantity</th><th>Each label</th><th>Labels</th></tr></thead>
+                    <thead><tr><th class="acr-num">ACR code</th><th>Column</th><th>Job</th><th>Item</th><th>Description</th><th class="acr-num">Quantity</th><th class="acr-num">Each label</th><th class="acr-num">Labels</th></tr></thead>
                     <tbody>
                     {% for g in groups %}
                     {% for x in g.columns %}
                     <tr{% if loop.first %} class="acr-group-first"{% endif %}>
-                        {% if loop.first %}<td rowspan="{{ g.columns|length }}" class="acr-code"><strong>{{ g.acr or '—' }}</strong>{% if g.bulk %}<span class="pl-courier-tag">Bulk</span>{% endif %}</td>{% endif %}
+                        {% if loop.first %}<td rowspan="{{ g.columns|length }}" class="acr-code"><strong>{{ g.acr or '—' }}</strong>{% if g.bulk %}<br><span class="pl-courier-tag">Bulk</span>{% endif %}</td>{% endif %}
                         <td>{{ x.letter }}</td>
                         <td>{{ x.job }}</td>
                         <td>{{ x.item }}</td>
                         <td>{{ x.desc }}{% if not x.art %} <span class="acr-muted" title="No picture in its Artwork cell: the space stays blank">(no artwork)</span>{% endif %}</td>
-                        <td>{{ x.qty }}</td>
-                        <td>{{ x.per_label or '—' }}</td>
+                        {% if g.shared_qty %}
+                        {# One quantity merged over the group in the sheet: merged here too, and said once on the label #}
+                        {% if loop.first %}<td rowspan="{{ g.columns|length }}" class="acr-num acr-merged">{{ x.qty }}<span class="acr-merged-note">merged in the sheet</span></td>
+                        <td rowspan="{{ g.columns|length }}" class="acr-num acr-merged"><strong>{{ x.per_label or '—' }}</strong><span class="acr-merged-note">once on the label</span></td>{% endif %}
+                        {% else %}
+                        <td class="acr-num">{{ x.qty }}</td>
+                        <td class="acr-num">{{ x.per_label or '—' }}</td>
+                        {% endif %}
                         {% if loop.first %}<td rowspan="{{ g.columns|length }}" class="acr-count"><strong>{{ g.labels }}</strong></td>{% endif %}
                     </tr>
                     {% endfor %}
@@ -143,6 +156,10 @@
         {% if filename %}{{ open_excel(filename, preview_form='acr-form') }}{% endif %}
         {% endif %}
     </div>
+    {# An upload left without generating is deleted (after a grace, as on Generate Labels: script.js) #}
+    {% if filename and not done %}
+    <div id="discard-on-leave" hidden data-url="/discard_upload" data-field="filename" data-value="{{ filename }}"></div>
+    {% endif %}
     <script src="{{ url_for('static', filename='script.js') }}"></script>
 </body>
 </html>

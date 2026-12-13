@@ -327,6 +327,13 @@ def _single(doc, group, x, qty, xrefs):
     return page
 
 
+def arrangement(n):
+    """How many of a group's n columns go in each row of its label: as few rows as PER_ROW allows, the columns shared
+    as evenly as they go, the fuller rows first: 4 -> [4], 5 -> [3, 2], 7 -> [4, 3], 10 -> [4, 3, 3]."""
+    rows = max(1, -(-n // PER_ROW))
+    return [n // rows + (1 if i < n % rows else 0) for i in range(rows)]
+
+
 def _design(doc, group, label, xrefs):
     """One label's design on a page of doc: portrait for a single column (as the skill), landscape for a group."""
     cols = [x for x in group['columns'] if x['letter'] in label]
@@ -349,14 +356,20 @@ def _design(doc, group, label, xrefs):
     foot_h = sum(s * 1.2 for _, _, s in foot)
     bottom = LABEL_W - MARGIN - 8 - foot_h
     _centred(page, foot, MARGIN, LABEL_H - MARGIN, bottom)
-    per_row = min(PER_ROW, len(cols))
-    rows = [cols[i:i + per_row] for i in range(0, len(cols), per_row)]
+    sizes = arrangement(len(cols))
+    rows, start = [], 0
+    for n in sizes:
+        rows.append(cols[start:start + n])
+        start += n
     row_h = (bottom - 4 - (y + 4)) / len(rows)
+    col_w = wide / max(sizes)  # every column the same width, in every row
     for r, row in enumerate(rows):
-        col_w = (LABEL_H - 2 * MARGIN) / per_row
         top = y + 4 + r * row_h
+        left = MARGIN + (wide - len(row) * col_w) / 2  # a shorter row centred under the one above
+        if r:
+            page.draw_line((MARGIN + 8, top), (LABEL_H - MARGIN - 8, top), color=(0.75, 0.75, 0.75), width=0.5)
         for i, x in enumerate(row):
-            x0 = MARGIN + i * col_w
+            x0 = left + i * col_w
             if i:
                 page.draw_line((x0, top + 4), (x0, top + row_h - 4), color=(0.6, 0.6, 0.6), width=0.5)
             _block(page, x0 + 4, x0 + col_w - 4, top, top + row_h, x, label[x['letter']], xrefs, show_job=len(jobs) != 1,

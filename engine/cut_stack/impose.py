@@ -21,7 +21,7 @@ SHEETS = {  # name -> (width, height) in mm, portrait
     'Letter': (215.9, 279.4), 'Tabloid': (279.4, 431.8),
 }
 MARGIN_MM = 8    # each side: the printer's unprintable edge, and room for the crop marks and their numbers
-GAP_MM = 4       # between pages, so each page gets clean cuts on its own and a slight shift doesn't touch the next
+GAP_MM = 2       # between pages, so each page gets clean cuts on its own and a slight shift doesn't touch the next
 MAX_PER_SHEET = 64
 
 
@@ -184,40 +184,79 @@ def _guillotine_lines(layout):
             f"2. Each strip - TOP edge to the back gauge: {', '.join(f'{y:g}' for y in reversed(ys))} mm")
 
 
-def _notes_place(layout, lines, top_room):
-    """Where the guide's notes go: (box, font size, inside). The bottom margin when they fit there, else the top margin
-    (clear of the marks and the printer's edge), else inside pile 1's position under its pile line (inside=True:
-    the big numbers then go below it). top_room: the pile line's height in a position."""
-    grid, sw, sh = _grid(layout), layout['sheet_w'], layout['sheet_h']
-    pad = 2 * MM
-    marks = MARK_INSET + MARK_LEN + 1 * MM
+NOTE_BEST, NOTE_READABLE, NOTE_LEAST = 11, 7, 5  # the guide's notes: as big as fits, readable from 7 pt
+NOTE_PAD = 2.5 * MM
+MARGIN_FIRST = 1.5  # pt: how much bigger the notes must be across the first row to be put there instead of a margin
+BOLD = fitz.Font("hebo")  # the pile numbers' font, for their text box's true height
 
-    def size_for(width, height):
-        for size in (7.5, 7, 6.5, 6, 5.5, 5, 4.5):
-            w = max(fitz.get_text_length(line, fontname="hebo" if i == 0 else "helv", fontsize=size)
-                    for i, line in enumerate(lines)) + 2 * pad
-            h = len(lines) * size * 1.35 + 2 * pad
-            if w <= width and h <= height:
-                return size, w, h
+
+def _note_lines(lines, size, width):
+    """The notes word-wrapped to width at this size: [(text, font)], or None when a word alone is wider."""
+    out = []
+    for i, line in enumerate(lines):
+        font = "hebo" if i == 0 else "helv"
+        cur = ''
+        for word in line.split():
+            trial = f"{cur} {word}".strip()
+            if not cur or fitz.get_text_length(trial, fontname=font, fontsize=size) <= width:
+                cur = trial
+            else:
+                out.append((cur, font))
+                cur = word
+        out.append((cur, font))
+    if any(fitz.get_text_length(t, fontname=f, fontsize=size) > width for t, f in out):
         return None
+    return out
 
-    for y0, y1 in ((grid.y1 + marks, sh - EDGE), (EDGE, grid.y0 - marks - LABEL_PT)):
-        fit = size_for(sw - 2 * EDGE, y1 - y0)
-        if fit:
-            size, w, h = fit
-            top = y0 + (y1 - y0 - h) / 2
-            return fitz.Rect((sw - w) / 2, top, (sw + w) / 2, top + h), size, False
-    first = cells(layout)[0]
-    fit = size_for(first.width - 4 * MM, first.height * 0.55) or (4.5, first.width - 4 * MM, len(lines) * 4.5 * 1.35 + 2 * pad)
-    size, w, h = fit
-    top = first.y0 + top_room
-    return fitz.Rect(first.x0 + (first.width - w) / 2, top, first.x0 + (first.width + w) / 2, top + h), size, True
+
+def _note_fit(lines, room):
+    """The biggest size the notes fit in room at (wrapping as needed): (size, wrapped lines, w, h), or None."""
+    size = NOTE_BEST
+    while size >= NOTE_LEAST and room.width > 2 * NOTE_PAD and room.height > 2 * NOTE_PAD:
+        wrapped = _note_lines(lines, size, room.width - 2 * NOTE_PAD)
+        if wrapped:
+            h = len(wrapped) * size * 1.3 + 2 * NOTE_PAD
+            w = max(fitz.get_text_length(t, fontname=f, fontsize=size) for t, f in wrapped) + 2 * NOTE_PAD
+            if h <= room.height:
+                return size, wrapped, w, h
+        size -= 0.5
+    return None
+
+
+def _notes_place(layout, lines, top_room):
+    """Where the guide's notes go, as big as they can be: (box, size, wrapped lines, inside). Tried: the bottom margin,
+    the top margin (clear of the marks, their numbers and the printer's edge), and a band across the whole first row
+    of positions, under its pile lines (inside=True: that row's numbers go below it, smaller). A margin wins unless
+    the band gives clearly bigger type (MARGIN_FIRST pt more): the numbers keep their room. Never over another text."""
+    grid, sw, sh = _grid(layout), layout['sheet_w'], layout['sheet_h']
+    marks = MARK_INSET + MARK_LEN + 1 * MM
+    rects = cells(layout)
+    row = [r for r in rects if abs(r.y0 - rects[0].y0) < 0.5]
+    band = fitz.Rect(min(r.x0 for r in row) + 1 * MM, rects[0].y0 + top_room,
+                     max(r.x1 for r in row) - 1 * MM, rects[0].y0 + top_room + (rects[0].height - top_room) * 0.55)
+    places = [(fitz.Rect(EDGE, grid.y1 + marks, sw - EDGE, sh - EDGE), False),
+              (fitz.Rect(EDGE, EDGE, sw - EDGE, grid.y0 - marks - LABEL_PT - 1 * MM), False),
+              (band, True)]
+    best = None
+    for room, inside in places:
+        fit = _note_fit(lines, room)
+        score = fit and fit[0] - (MARGIN_FIRST if inside else 0)
+        if fit and (best is None or score > best[3]):
+            best = (fit, room, inside, score)
+    best = best[:3] if best else None
+    if best is None:  # too small anywhere: the band, at the least size, as many lines as it takes
+        wrapped = _note_lines(lines, NOTE_LEAST, band.width - 2 * NOTE_PAD) or [(t, "helv") for t in lines]
+        best = ((NOTE_LEAST, wrapped, band.width, len(wrapped) * NOTE_LEAST * 1.3 + 2 * NOTE_PAD), band, True)
+    (size, wrapped, w, h), room, inside = best
+    top = room.y0 if inside else room.y0 + (room.height - h) / 2
+    return fitz.Rect(room.x0 + (room.width - w) / 2, top, room.x0 + (room.width + w) / 2, top + h), size, wrapped, inside
 
 
 def _guide_sheet(doc, layout, sheets, page_count, title):
     """Sheet 1: the grid with each position's pile number, which pages its pile holds, how to cut and how to stack.
-    The notes never cover a pile number: they go in a margin, or above the numbers. Its marks are drawn on it (no
-    pages on it, so nothing to slow them; text added over a placed template took the wrong font)."""
+    The notes are as big as the sheet allows (_notes_place) and never cover a pile line or number: in a margin, or
+    across the first row with that row's numbers below them. Its marks are drawn on it (no pages on it, so nothing to
+    slow them; text added over a placed template took the wrong font)."""
     page = doc.new_page(width=layout['sheet_w'], height=layout['sheet_h'])
     _marks(page, layout)
     per = len(sheets)
@@ -230,8 +269,7 @@ def _guide_sheet(doc, layout, sheets, page_count, title):
              *_guillotine_lines(layout),
              "3. Stack: pile 1 on top of pile 2, that on pile 3 ... (this guide's numbers are on top of each pile).",
              "The numbers are exact in the file; a printer can shift the print 1-2 mm. Test-cut the first sheet and follow the marks."]
-    box, size, inside = _notes_place(layout, lines, top_room)
-    reserved = (box.y1 - rects[0].y0 + 2 * MM) if inside else top_room  # the top of every position kept for these
+    box, size, wrapped, inside = _notes_place(layout, lines, top_room)
     for k, rect in enumerate(rects):
         first, last = k * per + 1, min((k + 1) * per, page_count)
         page.draw_rect(rect, color=(0.4, 0.4, 0.4), width=0.6, dashes="[4 3] 0")
@@ -239,20 +277,26 @@ def _guide_sheet(doc, layout, sheets, page_count, title):
                 if first <= page_count else f"PILE {k + 1}  -  blank")
         nw = fitz.get_text_length(note, fontname="hebo", fontsize=small)
         page.insert_text((rect.x0 + (rect.width - nw) / 2, rect.y0 + small * 2), note, fontname="hebo", fontsize=small)
-        area = fitz.Rect(rect.x0, rect.y0 + reserved, rect.x1, rect.y1)
-        big = max(10, min(area.width, area.height) * 0.6)
+        # The number in what's left of the position: under the notes when they're across this row
+        under_notes = inside and box.intersects(rect)
+        area = fitz.Rect(rect.x0, (box.y1 + 1 * MM) if under_notes else rect.y0 + top_room, rect.x1, rect.y1 - 1 * MM)
+        # Its whole text box inside the area (the font's ascender to descender, not only the visible digit), so
+        # nothing above it is ever touched; the digit centred when there's room
+        tall = BOLD.ascender - BOLD.descender
+        big = max(8, min(area.width * 0.6, area.height / tall))
         num = str(k + 1)
         w = fitz.get_text_length(num, fontname="hebo", fontsize=big)
-        while w > area.width * 0.9 and big > 10:
-            big -= 2
+        while (w > area.width * 0.9 or big * tall > area.height) and big > 8:
+            big -= 1
             w = fitz.get_text_length(num, fontname="hebo", fontsize=big)
-        page.insert_text((area.x0 + (area.width - w) / 2, area.y0 + area.height / 2 + big * 0.35), num,
-                         fontname="hebo", fontsize=big, color=(0, 0, 0))
+        baseline = area.y0 + area.height / 2 + big * 0.36
+        baseline = min(max(baseline, area.y0 + BOLD.ascender * big), area.y1 + BOLD.descender * big)
+        page.insert_text((area.x0 + (area.width - w) / 2, baseline), num, fontname="hebo", fontsize=big, color=(0, 0, 0))
     page.draw_rect(box, color=(0.2, 0.2, 0.2), fill=(1, 1, 1), width=0.8)
-    y = box.y0 + 2 * MM + size * 0.9
-    for i, line in enumerate(lines):
-        page.insert_text((box.x0 + 2 * MM, y), line, fontname="hebo" if i == 0 else "helv", fontsize=size, color=(0, 0, 0))
-        y += size * 1.35
+    y = box.y0 + NOTE_PAD + size * 0.95
+    for text, font in wrapped:
+        page.insert_text((box.x0 + NOTE_PAD, y), text, fontname=font, fontsize=size, color=(0, 0, 0))
+        y += size * 1.3
     return page
 
 
