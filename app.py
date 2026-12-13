@@ -1568,6 +1568,8 @@ def dashboard():
                     "csv_missing": next((k for k in CSV_KINDS if k not in csv_kinds), None)
                                    if csv_recipe and len(csv_kinds) == 1 else None,
                     "json_files": json_files,    # Pass the grouped JSON files
+                    # ACR labels projects only: Cut & Stack with their ACR Labels PDFs (newest first)
+                    "acr_pdfs": [f for f in pdf_files if f.startswith("ACR Labels")] if 'acr_labels' in features else [],
                     # Packing Sheets projects: Generate Labels from a Final file, the Label Shuffler with its Signature Links
                     **dict(zip(('final_files', 'signature_file'),
                                _sheet_outputs(folder_path, files) if 'sheets' in kinds else ([], None))),

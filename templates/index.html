@@ -239,6 +239,28 @@
                     </dialog>
                     {% endif %}
                     {% endif %}
+                    {% if project.acr_pdfs %}
+                    {# ACR labels projects: their labels several to an A4 / A3 sheet (one PDF: straight there; several: pick) #}
+                    {% if project.acr_pdfs|length == 1 %}
+                    <a href="{{ url_for('cut_stack_page', folder=project.name, file=project.acr_pdfs[0]) }}" class="btn-action btn-cutstack" title="Put {{ project.acr_pdfs[0] }} several to a sheet, to cut and stack">✂️ Cut &amp; Stack</a>
+                    {% else %}
+                    <button type="button" class="btn-action btn-cutstack" onclick="document.getElementById('cutstack-{{ project.name }}').showModal()">✂️ Cut &amp; Stack</button>
+                    <dialog id="cutstack-{{ project.name }}" class="project-dialog">
+                        <h3>Cut &amp; Stack which labels?</h3>
+                        <form action="{{ url_for('cut_stack_page') }}" method="GET">
+                            <input type="hidden" name="folder" value="{{ project.name }}">
+                            {% for f in project.acr_pdfs %}
+                            <label class="pl-csv-option project-final"><input type="radio" name="file" value="{{ f }}"{% if loop.first %} checked{% endif %}>
+                                <span class="pl-csv-btn"><span class="pl-csv-tick" aria-hidden="true">✓</span><strong>{{ f }}</strong></span></label>
+                            {% endfor %}
+                            <div class="project-dialog-buttons">
+                                <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()">Cancel</button>
+                                <button type="submit" class="btn btn-primary">Open in Cut &amp; Stack</button>
+                            </div>
+                        </form>
+                    </dialog>
+                    {% endif %}
+                    {% endif %}
                     </div>
 
                     <!-- Master Project Delete -->

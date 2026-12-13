@@ -101,3 +101,26 @@ def test_startup_cleanup_clears_old_uploads_and_keeps_new_projects(client, tmp_p
     left = set(os.listdir(projects))
     assert old.name not in left and old_xlsx.name not in left  # uploads left for good
     assert fresh.name in left and made.name in left  # a fresh upload and a real project stay
+
+
+def test_only_acr_labels_projects_get_cut_and_stack_on_the_dashboard(client, tmp_path):  # noqa: F811
+    c = client[0]
+    projects = tmp_path / "projects"
+    build(str(tmp_path / 'acr.xlsx'))
+    with open(tmp_path / 'acr.xlsx', 'rb') as f:
+        c.post('/acr-labels', data={'excel_file': (f, 'Spares.xlsx'), 'preview': '1'},
+               content_type='multipart/form-data', follow_redirects=True)
+    upload = next(f for f in os.listdir(projects) if f.startswith('acr_') and os.path.isfile(projects / f))
+    c.post('/acr-labels', data={'filename': upload, 'project_name': 'Spares run', 'generate': '1'}, follow_redirects=True)
+    folder = next(d for d in os.listdir(projects) if os.path.isdir(projects / d))
+    pdf = next(f for f in os.listdir(projects / folder) if f.startswith('ACR Labels'))
+    other = projects / 'Packing_job_261213_1200'  # a labels project of another kind: no Cut & Stack
+    os.makedirs(other)
+    (other / 'Packing Labels Only 1 - J1 - x.pdf').write_bytes(_pdf())
+    home = c.get('/').get_data(as_text=True)
+    from urllib.parse import quote
+    assert home.count('btn-cutstack') == 1
+    assert f"/cut-stack?folder={quote(folder)}&amp;file={quote(pdf)}" in home or \
+           f"/cut-stack?folder={quote(folder).replace('%20', '+')}" in home
+    page = c.get(f"/cut-stack?folder={quote(folder)}&file={quote(pdf)}").get_data(as_text=True)
+    assert f'value="{pdf}"' in page  # opens with that PDF, ready for the settings

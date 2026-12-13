@@ -49,8 +49,9 @@ def forget_error():
 
 
 def log_dir(base_dir):
-    """logs/ in the app folder, where the file log goes and the Logs page reads it."""
-    return os.path.join(base_dir, 'logs')
+    """logs/ in the app folder, where the file log goes and the Logs page reads it; WAREHOUSE_LOG_DIR moves it (the
+    tests set it to a temporary folder, so their runs never land in the real log and show up on the Logs page)."""
+    return os.environ.get('WAREHOUSE_LOG_DIR') or os.path.join(base_dir, 'logs')
 
 
 def setup(base_dir):

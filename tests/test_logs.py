@@ -133,3 +133,14 @@ def test_a_failed_page_is_pointed_at_its_run(log_dir):
     gen = log_view.view(log_dir, focus_at='2026-10-18 16:23:45', focus_text='Generate done', now=NOW)
     assert gen['activities'][0]['result'].startswith('Generate done')  # found by a line inside the run
     assert log_view.view(log_dir, focus_at='2020-01-01 00:00:00', now=NOW)['focus'] is None
+
+
+def test_the_tests_never_write_to_the_real_log():
+    """conftest.py points the log at a temporary folder: test runs on sample files don't fill the Logs page."""
+    import logging
+    import app as app_module
+    from engine.core import app_log
+    real = os.path.normcase(os.path.abspath(os.path.join(app_module.BASE_DIR, 'logs')))
+    assert os.path.normcase(os.path.abspath(app_module.LOG_DIR)) != real
+    files = [getattr(h, 'baseFilename', '') for h in logging.getLogger(app_log.ROOT).handlers]
+    assert files and not any(os.path.normcase(f).startswith(real) for f in files if f)

@@ -2374,3 +2374,7 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 /* Their buttons: the title, and the small line under it (not run into it) */
 .acr-done .success-actions .btn-action, .cs-done .success-actions .btn-action { flex-direction: column; gap: 3px; }
 .acr-done .success-actions .btn-action br, .cs-done .success-actions .btn-action br { display: none; }
+
+/* Dashboard: Cut & Stack on an ACR labels project (index.html) */
+.btn-cutstack { background-color: #16a085; color: #fff; text-decoration: none; padding: 10px 15px; border-radius: 5px; font-weight: bold; border: none; cursor: pointer; font-size: inherit; }
+.btn-cutstack:hover { background-color: #117a65; }

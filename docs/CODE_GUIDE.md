@@ -1636,6 +1636,8 @@ Every upload page (Distribution Mapper, Label Shuffler, Packing Labels, Stitch L
 
 ### 10.15 The log: what happened, step by step (`app_log.py`)
 
+The log lives in `logs/` (`app_log.log_dir`), or in `WAREHOUSE_LOG_DIR` when set: `tests/conftest.py` sets it to a temporary folder, so the tests' runs on sample files never reach the real log or the Logs page.
+
 Every step of Packing Sheets, Sub-Group, the Label Shuffler, Packing Labels, Courier Import, the address book, Packing Specs and Stitch Labels writes a line to the log, so a run that went wrong can be traced.
 
 - **Terminal:** INFO and up, one line per step, with counts and timings, e.g.
