@@ -113,6 +113,26 @@ def test_the_page_previews_then_generates_into_a_project_with_cut_and_stack_next
     assert any(f'/cut-stack?folder={q(folder)}' in link for q in (quote, quote_plus))  # its PDF, straight into Cut & Stack
 
 
+def test_earlier_uploads_of_the_file_go_into_the_project_too(client, sample):
+    """Uploading the file again while preparing the job left the earlier copy loose at the top of projects/: Generate
+    moves every upload of that workbook into the project. Another workbook's upload isn't this job's: it stays."""
+    import shutil
+    c, projects = client
+    with open(sample, 'rb') as f:
+        c.post('/acr-labels', data={'excel_file': (f, 'Spares J483074.xlsx'), 'preview': '1'},
+               content_type='multipart/form-data', follow_redirects=True)
+    upload = next(f for f in os.listdir(projects) if f.startswith('acr_'))
+    shutil.copy(projects / upload, projects / 'acr_261213_094200_Spares_J483074.xlsx')  # an earlier upload
+    shutil.copy(projects / upload, projects / 'acr_261213_094500_Other_job.xlsx')         # another workbook
+    html = c.post('/acr-labels', data={'filename': upload, 'project_name': 'Spares run', 'generate': '1'},
+                  follow_redirects=True).get_data(as_text=True)
+    assert 'ACR Labels Generated!' in html
+    folder = next(d for d in os.listdir(projects) if os.path.isdir(projects / d))
+    files = os.listdir(projects / folder)
+    assert 'Spares_J483074.xlsx' in files and 'Spares_J483074 (earlier upload 13-12 09.42.00).xlsx' in files
+    assert sorted(f for f in os.listdir(projects) if os.path.isfile(projects / f)) == ['acr_261213_094500_Other_job.xlsx']
+
+
 def _sheet(tmp_path, quantities, bulk=()):
     """A one-tab file: a column per quantity (B, C ...), each its own ACR code; bulk: the letters marked Bulk Y."""
     import openpyxl

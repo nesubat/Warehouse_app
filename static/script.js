@@ -2937,9 +2937,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 const b = document.createElement('button');
                 b.type = 'button';
                 b.className = 'pl-export-store';
-                const num = (r.querySelector('.pl-courier-num') || {}).textContent || '';
+                // data-number, not the number cell's text: that cell also holds the S.No tag, whose digits would join on
                 const name = (r.querySelector('.pl-show-receiver') || {}).textContent || '';
-                b.textContent = `#${num.replace(/\D/g, '')} ${name.trim()} (${r.dataset.country})`;
+                b.textContent = `#${r.dataset.number || ''} ${name.trim()} (${r.dataset.country})`;
                 b.title = 'Go to this consignment';
                 b.addEventListener('click', () => { r.scrollIntoView({ block: 'center', behavior: 'smooth' }); r.classList.remove('pl-flash'); void r.offsetWidth; r.classList.add('pl-flash'); });
                 stores.append(i ? ', ' : ': ', b);
@@ -3550,7 +3550,9 @@ document.addEventListener('DOMContentLoaded', function () {
     const summary = panel.querySelector('.pl-issues-summary');
     let review = {};
     try { review = JSON.parse(panel.dataset.review || '{}'); } catch (e) { review = {}; }
-    const numberOf = (row) => row.querySelector('.pl-courier-num').textContent.replace(/\D/g, '');  // the number, not the ✏️ button
+    // The consignment's number from data-number: the number cell's text also has the ✏️ button and the "S.No 08T1"
+    // tag, and taking every digit in it gave "#8081" for consignment 8
+    const numberOf = (row) => row.dataset.number || '';
     const nameOf = (row) => row.querySelector('.pl-show-receiver').textContent;
     const refOf = (row) => ({ level: row.dataset.refLevel, soft: row.dataset.refSoft === 'true', message: row.dataset.refMessage || '' });
     const SHOWN = 6;  // consignments listed under a problem before "Show all"

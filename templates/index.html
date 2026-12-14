@@ -242,6 +242,9 @@
                     {% if project.acr_pdf %}
                     {# ACR labels projects: the Zebra labels PDF the ACR labels feature made, several to an A4 / A3 sheet #}
                     <a href="{{ url_for('cut_stack_page', folder=project.name, file=project.acr_pdf) }}" class="btn-action btn-cutstack" title="Put {{ project.acr_pdf }} several to a sheet, to cut and stack">✂️ Cut &amp; Stack</a>
+                    {% elif project.cut_source %}
+                    {# Cut & Stack projects: the PDF it imposed, to do it again (another sheet, more or fewer to a sheet) #}
+                    <a href="{{ url_for('cut_stack_page', folder=project.name, file=project.cut_source) }}" class="btn-action btn-cutstack" title="Cut &amp; Stack {{ project.cut_source }} again">✂️ Cut &amp; Stack</a>
                     {% endif %}
                     </div>
 

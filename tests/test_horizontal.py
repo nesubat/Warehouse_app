@@ -922,7 +922,10 @@ def test_labels_from_a_packing_sheets_project_are_saved_in_that_project(client, 
            "reference": "J476699", "courier_csv": ["open360"], "code_dividers": "1",
            "attribute_order": "thumbnail,desc,dimension,job_no,barcode,qty"}
     r = c.post("/packing-labels/horizontal", data=gen, follow_redirects=True)
-    assert "Labels Successfully Generated" in r.data.decode()
+    done = r.data.decode()
+    assert "Labels Successfully Generated" in done
+    # The message says where the labels went: this project, not a new folder
+    assert "Saved in project" in done and "saved to a new project folder" not in done
     assert [p.name for p in projects.iterdir() if p.is_dir()] == [folder.name]  # no new project
     after = set(os.listdir(folder))
     assert before <= after  # the packing sheets files are all still there
@@ -951,6 +954,7 @@ def _run_without_signature(client, final, project, extra=None):
            "attribute_order": "thumbnail,desc,dimension,job_no,barcode,qty", **(extra or {})}
     result = c.post("/packing-labels/horizontal", data=gen, follow_redirects=True).data.decode()
     assert "Labels Successfully Generated" in result, result[:1500]
+    assert "saved to a new project folder" in result  # not from a Packing Sheets project: a new one was made
     folder = next(p for p in projects.iterdir() if p.is_dir() and p.name.startswith(project))
     return folder, preview, result
 
@@ -1427,6 +1431,47 @@ def test_a_new_label_shuffler_project_needs_its_job_number(client, files):
     assert app_module._project_job(str(folder), os.listdir(folder), "Shuffle test") == "J476523"
 
 
+def test_the_label_pdfs_attached_to_the_shuffler_stay_in_the_project(client, files, monkeypatch, tmp_path):
+    """Every upload ends up in its project: each label PDF attached to the Label Shuffler is kept beside the shuffled
+    one made from it. Shuffled again, the same PDF isn't kept twice; a different one with that name never replaces it."""
+    import io
+    import pandas as pd
+    from engine.core.core_math import NOT_STORE_TABS
+    c, app_module, projects = client
+    monkeypatch.setattr(app_module, "BASE_DIR", str(tmp_path))  # the shuffler's temp folder: not the app's own
+    _, sig, _ = files
+    with open(sig, "rb") as f:
+        c.post("/pdf", data={"step": "1", "new_project": "Shuffle keep", "job_number": "J476523", "excel_file": (f, sig.name)},
+               content_type="multipart/form-data", follow_redirects=True)
+    folder = next(p for p in projects.iterdir() if p.is_dir())
+    excel = folder / app_module.secure_filename(sig.name)
+    with pd.ExcelFile(excel) as xls:
+        tab = next(s for s in xls.sheet_names if s not in NOT_STORE_TABS)
+        df = pd.read_excel(xls, sheet_name=tab)
+    pack, store = df.columns[1], str(df.iloc[0, 0])
+
+    def pdf_of(text):
+        pdf = fitz.open()
+        pdf.new_page(width=288, height=432).insert_text((20, 40), text)
+        return pdf.tobytes()
+
+    def shuffle(data):
+        c.post("/pdf", data={"step": "2", "excel_path": str(excel), "project_name": folder.name,
+                             f"pdf---{tab}---{pack}": (io.BytesIO(data), "Pack 1 labels.pdf")},
+               content_type="multipart/form-data", follow_redirects=True)
+
+    labels = pdf_of(f"Deliver to {store}")
+    shuffle(labels)
+    names = set(os.listdir(folder))
+    assert {"Pack_1_labels_Shuffled.pdf", "Pack_1_labels.pdf"} <= names  # the shuffled PDF and the one attached
+    assert (folder / "Pack_1_labels.pdf").read_bytes() == labels
+    shuffle(labels)  # the same PDF again
+    assert set(os.listdir(folder)) == names
+    shuffle(pdf_of(f"Deliver to {store} (reprinted)"))  # another PDF with that name
+    assert "Pack_1_labels (2).pdf" in os.listdir(folder)
+    assert not (tmp_path / "temp_pdf_engine").exists()  # nothing held back in the temp folder
+
+
 def test_a_stitch_puts_logos_only_beside_courier_labels(client, files):
     """A packing label left without a courier label (Macpac Kent St in a real run) gets no courier logo: the logo is
     on exactly the pages a courier label went on."""
@@ -1760,6 +1805,20 @@ def test_tabs_start_unticked_and_auto_map_with_none_ticked_says_so(client, files
     page = c.post("/preview", data={"filename": name, "all_tabs": list(tabs), "selected_tabs": ["Easter"]},
                   follow_redirects=True).data.decode()
     assert _tab_boxes(page) == {"Spring Sale": False, "Easter": True} and "No tab is ticked" not in page
+
+
+def test_each_consignment_row_carries_its_own_number_apart_from_the_sno_tag(client, files):
+    """To check names consignments by the row's data-number (script.js numberOf). The number cell also holds the
+    "S.No 08T1" tag, so taking every digit in the cell's text gave "#8081" for consignment 8."""
+    final, _, _ = files
+    _, preview, _ = _run_without_signature(client, final, "Numbers")
+    rows = re.findall(r'<tr class="pl-con-row[^"]*"[^>]*?data-number="(\d+)"[^>]*>\s*<td class="pl-courier-num">(.*?)</td>',
+                      preview, re.S)
+    assert rows and sorted(int(n) for n, _ in rows) == list(range(1, len(rows) + 1))
+    for number, cell in rows:
+        assert 'class="pl-sno"' in cell  # the tag whose digits got in the way
+        shown = re.sub(r'<button.*?</button>|<span class="pl-sno".*?</span>|<[^>]+>', ' ', cell, flags=re.S).split()
+        assert shown == [number]  # the number shown in the cell is the row's data-number
 
 
 def test_consignments_are_numbered_in_the_distros_order_with_its_sno(files):

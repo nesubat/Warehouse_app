@@ -1573,6 +1573,8 @@ def dashboard():
                     # - …' sits beside it and is never picked)
                     "acr_pdf": next((f for f in pdf_files if ACR_LABELS_PDF.match(f)), None)
                                if 'acr_labels' in features else None,
+                    # Cut & Stack projects: the PDF it imposed, so the card's button does it again with the same PDF
+                    "cut_source": _cut_stack_source(folder_path, pdf_files) if 'cut_stack' in features else None,
                     # Packing Sheets projects: Generate Labels from a Final file, the Label Shuffler with its Signature Links
                     **dict(zip(('final_files', 'signature_file'),
                                _sheet_outputs(folder_path, files) if 'sheets' in kinds else ([], None))),
@@ -1910,6 +1912,7 @@ def pdf_engine():
                 return f"Could not load Excel file for mapping: {e}", 500
 
             generated_files = []
+            attached = []  # (held copy, its name): every label PDF attached, kept in the project (_keep_attached_pdfs)
             # Only the PDFs actually attached; each is a step of the overlay's bar (progress.py)
             uploads = [(k, f) for k, f in request.files.items() if k.startswith('pdf---') and f and f.filename]
             started = time.perf_counter()
@@ -1977,7 +1980,13 @@ def pdf_engine():
                         generated_files.append(final_filename)
                         log_shuffler.info("  %s (tab %s, pack %s%s) -> %s", file.filename, tab_name, pack_name,
                                           ", divider sheets" if add_dividers_flag else "", final_filename)
+                        # The attached PDF is kept for the project (moved in once every shuffled PDF is written, so
+                        # none of those can replace it); held under its own name, as the next upload may share it
+                        held = f"{temp_pdf_path}.{len(attached)}.held"
+                        os.replace(temp_pdf_path, held)
+                        attached.append((held, safe_orig))
 
+            _keep_attached_pdfs(attached, project_folder, log_shuffler)
             try:
                 shutil.rmtree(temp_dir)
             except Exception:
@@ -1992,6 +2001,20 @@ def pdf_engine():
     chosen = os.path.basename(request.args.get('project', ''))  # from the dashboard's Label Shuffler button
     step1 = _shuffler_step1()
     return _show('pdf.html', **step1, chosen=chosen if chosen in step1['existing_projects'] else '')
+
+
+def _keep_attached_pdfs(held, project_folder, log):
+    """Every upload ends up in its project: the label PDFs attached to the Label Shuffler stay beside the shuffled ones
+    made from them, under their own names. held: [(held copy, name)]. One already there with the same content (shuffled
+    again) isn't kept twice; a different file with that name is never replaced ('name (2).pdf')."""
+    for path, name in held:
+        target = os.path.join(project_folder, name)
+        try:
+            if os.path.exists(target) and filecmp.cmp(path, target, shallow=False):
+                continue
+            shutil.move(path, os.path.join(project_folder, unused_name(project_folder, name)))
+        except OSError as e:
+            log.warning("  couldn't keep the attached PDF %s in the project: %s", name, e)
 
 
 def _shuffler_step1():
@@ -3312,6 +3335,19 @@ def courier_logo(group_id):
 
 # The PDF ACR labels Generate writes: 'ACR Labels 1 - J483074 - Spares run - 261213_1242.pdf' (numbered_name)
 ACR_LABELS_PDF = re.compile(r'ACR Labels \d+ - .+\.pdf$', re.I)
+CUT_STACK_PDF = re.compile(r'Cut and Stack \d+ - .+\.pdf$', re.I)
+
+
+def _cut_stack_source(folder_path, pdf_files):
+    """The PDF Cut & Stack last imposed in this project, for the card's Cut & Stack button to do it again: the record's
+    'source' (the newest run whose PDF is still there), else, for a project from before the record kept it, the one
+    PDF that isn't a Cut & Stack sheet or an earlier upload. None when there's no telling which."""
+    for run in reversed((project_record.read(folder_path) or {}).get('history', [])):
+        source = (run.get('details') or {}).get('source') if run.get('feature') == 'cut_stack' else None
+        if source in pdf_files:
+            return source
+    left = [f for f in pdf_files if not CUT_STACK_PDF.match(f) and '(earlier upload ' not in f]
+    return left[0] if len(left) == 1 else None
 
 CUT_FITS = {'gap': "100%, with a gap", 'butted': "100%, butted together (one cut between pages)",
             'scaled': "Scaled down to fit, with a gap", 'fewer': "Fewer to a sheet, at 100% with a gap"}
@@ -3393,15 +3429,18 @@ def cut_stack_page():
             if not folder:
                 folder = f"{clean_file_name(title)[:40] or 'Cut and Stack'}_{datetime.now().strftime('%y%m%d_%H%M')}"
                 os.makedirs(os.path.join(PROJECTS_FOLDER, folder), exist_ok=True)
-                moved = os.path.join(PROJECTS_FOLDER, folder, os.path.basename(path)[len('cutstack_YYMMDD_HHMMSS_'):] or 'source.pdf')
+                source = os.path.basename(path)[len('cutstack_YYMMDD_HHMMSS_'):] or 'source.pdf'
+                moved = os.path.join(PROJECTS_FOLDER, folder, source)
+                earlier = _earlier_uploads(path, 'cutstack_')
                 shutil.move(path, moved)
                 path = moved
+                _move_earlier_uploads(earlier, os.path.join(PROJECTS_FOLDER, folder), source, log_cut)
             out_name = numbered_name(os.path.join(PROJECTS_FOLDER, folder), "Cut and Stack", clean_file_name(title)[:40],
                                      f"{layout['per_sheet']} up {sheet}")
             out_path = os.path.join(PROJECTS_FOLDER, folder, out_name)
             info = cut_impose(path, out_path, layout, title)
             project_record.record(os.path.join(PROJECTS_FOLDER, folder), 'cut_stack', [out_name],
-                                  per_sheet=layout['per_sheet'], sheet=sheet)
+                                  per_sheet=layout['per_sheet'], sheet=sheet, source=os.path.basename(path))
             log_cut.info("Cut & Stack %s: %d pages, %d to a %s sheet (%s), %d sheets + guide -> %s/%s", title, info['pages'],
                          layout['per_sheet'], sheet, cut_describe(layout), info['sheets'], folder, out_name)
             context.update(done=True, folder=folder, out_name=out_name, info=info, layout_text=cut_describe(layout))
@@ -3451,6 +3490,33 @@ def _acr_upload(form):
     if name.startswith('acr_') and os.path.isfile(path):
         return path
     raise AcrError("Choose the distribution file.")
+
+
+def _earlier_uploads(path, prefix):
+    """Other uploads of the same file still loose at the top of projects/, oldest first: copies made while this job was
+    prepared. ACR labels ('acr_') and Cut & Stack ('cutstack_') give each upload its own <prefix><time>_ name, so
+    uploading the file again leaves the earlier copy there; Generate Labels and Packing Sheets replace it instead."""
+    used = os.path.basename(path)
+    stamp = re.escape(prefix) + r'\d{6}_\d{6}_'
+    copy = re.compile(stamp + re.escape(re.sub('^' + stamp, '', used)))
+    return sorted(os.path.join(PROJECTS_FOLDER, n) for n in os.listdir(PROJECTS_FOLDER)
+                  if n != used and copy.fullmatch(n) and os.path.isfile(os.path.join(PROJECTS_FOLDER, n)))
+
+
+def _move_earlier_uploads(earlier, folder_path, source_name, log):
+    """Every upload ends up in its job's project: the earlier ones go in with the one used, named by when they were
+    uploaded ('Spares (earlier upload 13-12 09.42.00).xlsx'). Nothing is lost (an earlier workbook could hold edits
+    made through Open Excel). One that can't move (still open somewhere) stays, and the log says so."""
+    stem, ext = os.path.splitext(source_name)
+    for old in earlier:
+        m = re.search(r'_(\d{2})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_', os.path.basename(old))
+        when = f"{m.group(3)}-{m.group(2)} {m.group(4)}.{m.group(5)}.{m.group(6)}"
+        try:
+            if old.lower().endswith(('.xlsx', '.xlsm')):
+                close_if_open_elsewhere(old)
+            shutil.move(old, os.path.join(folder_path, unused_name(folder_path, f"{stem} (earlier upload {when}){ext}")))
+        except OSError as e:
+            log.warning("  couldn't move the earlier upload %s into the project: %s", os.path.basename(old), e)
 
 
 def _acr_view(data):
@@ -3510,7 +3576,9 @@ def acr_labels_page():
         folder = f"{name}_{stamp}"
         folder_path = os.path.join(PROJECTS_FOLDER, folder)
         os.makedirs(folder_path, exist_ok=True)
+        earlier = _earlier_uploads(path, 'acr_')
         shutil.move(path, os.path.join(folder_path, context['source_name']))
+        _move_earlier_uploads(earlier, folder_path, context['source_name'], log_acr)
         out_name = numbered_name(folder_path, "ACR Labels", job, name, stamp)
         info = generate_acr_labels(data, os.path.join(folder_path, out_name))
         if job:

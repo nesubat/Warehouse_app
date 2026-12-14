@@ -31,7 +31,8 @@ from engine.courier.courier_export import job_series, attn_text
 IMPORT_FIELDS = (
     ('store_name', 'Store Name', False), ('receiver_name', 'Receiver Name', False), ('contact', 'Attn', False),
     ('address_1', 'Address Line 1', False), ('address_2', 'Address Line 2', False), ('address_3', 'Address Line 3', False),
-    ('suburb', 'Suburb', False), ('state', 'State', False), ('postcode', 'Postcode', False), ('country', 'Country', False),
+    ('suburb', 'Suburb', False), ('state', 'State', False), ('region', 'Region', False), ('postcode', 'Postcode', False),
+    ('country', 'Country', False),
 )
 FIELD_NAMES = {f for f, _, _ in IMPORT_FIELDS}
 PACK_FIELD = re.compile(r'pack_(\d{1,3})$')
@@ -248,6 +249,7 @@ def read_allocation(excel_path, header_row, sheet_name=None, columns=None):
                     'pack_spec_name': spec, 'store_name': store, 'receiver_name': receiver, 'install': False,
                     'address_1': parts.get('address_1', ''), 'address_2': line2,
                     **{k: parts.get(k, '') for k in ('suburb', 'state', 'postcode', 'country')},
+                    'region': value(row, cols['region']) if 'region' in cols else '',  # the state's other name (pick_state)
                     'contact': contact, 'pack_no': n, 'excel_rows': [row], 'items': [],
                 }
     finally:

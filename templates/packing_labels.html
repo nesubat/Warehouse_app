@@ -163,7 +163,7 @@
             <h4 class="instructions-title">⚠️ Requirements</h4>
             {% if courier_mode %}
             <ul class="instructions-list">
-                <li><strong>One row per store / receiver</strong>, with its address. The columns are found by their headers, as in Generate Labels: "Store Name", "Receiver Name", "Attn", "Address 1", "Address 2", "Address 3", "Suburb", "State", "Postcode" and "Country". A whole address in one column works too. Columns that describe the store ("Store Type", "Store Size") aren't its name.</li>
+                <li><strong>One row per store / receiver</strong>, with its address. The columns are found by their headers, as in Generate Labels: "Store Name", "Receiver Name", "Attn", "Address 1", "Address 2", "Address 3", "Suburb", "State" (or "Region": New Zealand addresses take the Region, Australian ones the State), "Postcode" and "Country". A whole address in one column works too. Columns that describe the store ("Store Type", "Store Size") aren't its name.</li>
                 <li><strong>Header Row:</strong> Tell the tool which row holds those headers (e.g. 7).</li>
                 <li><strong>Pack columns:</strong> one per pack group, headed <strong>1, 2, 3 …</strong> (or P1, P2 …). Each store's cell holds that pack's Packing Spec, e.g. <em>OB600100100</em>, <em>CS1070580140</em>, <em>Box</em>, or <em>2 x OB600100100</em> for two boxes.</li>
                 <li><strong>x or X</strong> (or a blank cell) under a pack: that store doesn't get that pack, so it isn't counted for it.</li>
@@ -196,7 +196,7 @@
                 <li><strong>Whole address in one column:</strong> One "Address" column holding everything also works, e.g. <em>Andrew, 27 Sirius Road, Lane Cove NSW, 2067</em>. The parts can be separated by commas, semicolons, |, line breaks, " - " or " / ", or just spaces. The name at the front becomes the receiver (and the label's store name when there's no store column); a person and a company both given become contact and receiver. Phone numbers are ignored.</li>
                 <li><strong>Receiver name only:</strong> A file with no address columns still works. Each receiver's address is filled in from the address book when it holds one address for that receiver; otherwise the consignment preview lists its saved addresses to pick from, or you type it in. Boxes still without an address are left out of the courier CSV.</li>
                 <li><strong>Thumbnail:</strong> Put each row's image inside its own Thumbnail cell. Several images in one cell, or a merged Thumbnail cell, are all used.</li>
-                <li><strong>Other Columns Supported:</strong> "Store Name" (or "Receiver Name"), "Quantity", "Description", "Width" &amp; "Height" (or "Dimension"), "Address Line 1", "Address Line 2", "Suburb", "State", "Postcode", "Country", "Material" and "Notes".</li>
+                <li><strong>Other Columns Supported:</strong> "Store Name" (or "Receiver Name"), "Quantity", "Description", "Width" &amp; "Height" (or "Dimension"), "Address Line 1", "Address Line 2", "Suburb", "State" (or "Region" for New Zealand), "Postcode", "Country", "Material" and "Notes".</li>
             </ul>
             {% endif %}
         </div>
@@ -880,7 +880,12 @@
         {% if generation_complete %}
         <div class="success-box">
             <h2 class="success-title">{{ '🎉 Courier Import File Generated!' if courier_mode else '🎉 Labels Successfully Generated!' }}</h2>
+            {# Started from a Packing Sheets project: Generate saved into that project (app.py: final_folder_name = into) #}
+            {% if from_project %}
+            <p>Saved in project <strong>{{ from_project_label or from_project }}</strong>, beside its packing sheets.</p>
+            {% else %}
             <p>Your distribution file was processed and saved to a new project folder.</p>
+            {% endif %}
             {% if summary %}
             <p class="pl-success-summary">{{ summary['items'] }} item{{ '' if summary['items'] == 1 else 's' }} in {{ summary.consignments }} consignment{{ '' if summary.consignments == 1 else 's' }}.</p>
             {% if summary.left_out %}

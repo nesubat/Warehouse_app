@@ -20,6 +20,7 @@ import os
 
 from engine.packing_labels.packing_label_generator import _norm, normalize_postcode
 from engine.addresses.address_match import best_match, best_by_address, address_score, suggestions
+from engine.courier.courier_export import pick_state
 
 # Only the columns the address book needs are read; everything else in the file is ignored.
 # Each field is recognised by keywords in its header (ignoring capitals and punctuation), so other
@@ -39,8 +40,10 @@ FIELD_KEYWORDS = {
               ['address line 2', 'address 2', 'address2']),
     'suburb': (['receiver suburb', 'suburb', 'town', 'city', 'locality', 'town suburb', 'suburb town'],
                ['suburb', 'town', 'city', 'locality']),
-    'state': (['receiver state', 'state', 'region', 'province'],
-              ['state', 'region', 'province']),
+    'state': (['receiver state', 'state', 'province'], ['state', 'province']),
+    # The state's other name, read as its own column: a New Zealand address takes its Region, an Australian one
+    # its State (an Australian list's Region is often Metro / Regional). courier_export.pick_state chooses per row
+    'region': (['receiver region', 'region'], ['region']),
     'postcode': (['receiver postcode', 'postcode', 'post code', 'postal code', 'zip', 'zip code', 'postcode zip'],
                  ['postcode', 'post code', 'postal', 'zip']),
     'country': (['receiver country', 'country'], ['country']),
@@ -203,6 +206,8 @@ def all_label_maps(projects_folder):
 def _row_address(row, columns):
     get = lambda f: row[columns[f]].strip() if f in columns and columns[f] < len(row) else None
     address = {f: get(f) for f in ADDRESS_FIELDS if get(f) is not None}
+    if 'region' in columns:  # State and Region are one field: Region for New Zealand, State for Australia
+        address['state'] = pick_state(get('state') or '', get('region') or '', get('country') or '')
     if 'authority_to_leave' in columns:
         address['authority_to_leave'] = (get('authority_to_leave') or '').lower() in YES
     if 'postcode' in address:

@@ -399,7 +399,9 @@ So the Python side loops `request.files.items()`, and for every key that starts 
 parts = key.split('---')            # ["pdf", "Store A", "Banner Pack"]
 tab_name, pack_name = parts[1], parts[2]
 ```
-For that Tab/Pack, it rebuilds a `store_mapping` dict (`{"Store 12": "A", "Store 47": "B", ...}`) straight from the Excel columns using `df.iterrows()`, then calls `process_and_shuffle_pdf()` — the actual PDF engine ([Section 8](#8-pdf_enginepy--the-label-shuffler)) — once per uploaded PDF. Every processed file is renamed with a `_Shuffled` suffix and saved directly into the project folder.
+For that Tab/Pack, it rebuilds a `store_mapping` dict (`{"Store 12": "A", "Store 47": "B", ...}`) straight from the Excel columns using `df.iterrows()`, then calls `process_and_shuffle_pdf()` — the actual PDF engine ([Section 8](#8-pdf_enginepy--the-label-shuffler)) — once per uploaded PDF. Every processed file is renamed with a `_Shuffled` suffix and saved directly into the project folder. The PDF that
+was attached is kept there too, under its own name (`_keep_attached_pdfs`: every upload ends up in its project; the
+same PDF shuffled again isn't kept twice, and a different one with that name becomes `name (2).pdf`).
 
 **Step 3** is just a static "success" screen listing the generated filenames as download links.
 
@@ -870,6 +872,7 @@ Shown in the app as **📦 Packing Labels** — the *Label Maker for Vertical Di
 | Dimensions | `DIMENSION_WORDS`: `size` / `sizes` / `dimension(s)` / `dims` (not a size of something else: `Store Size`, `Carton Size`, `Size Code` … `NOT_ITEM_SIZE`); a part (`Width`, `Size W (mm)`, `Dimension H`) is checked first | No |
 | Address line 1 / 2 | `address` or `street`; line 2 when it says `line 2` / `address 2` | No |
 | Suburb, State, Postcode, Country | `suburb` / `town` / `city`, the word `state`, `postcode` / `post code` / `zip`, `country` | No |
+| Region | the word `region`: the state's other name. `courier_export.pick_state` takes the Region for a New Zealand address and the State for an Australian one; an Australian Region is used only when it is a state (VIC), never Metro / Regional. Update in bulk does the same | No |
 | Material | `material` | No |
 | Notes | `note` | No |
 | Install | `install` (so `Installer` works too) | **Yes** — `Y`/`Yes`/`True` = installer; `N`, blank or anything else = store |
@@ -1914,7 +1917,9 @@ The page (app.py `acr_labels_page`): upload (kept as `projects/acr_<time>_<name>
 first laid out for ACR labels, from column A only) picks the tab; a tab that isn't for ACR labels is an error on the
 page that keeps the file and the tab list (script.js section 33 reads a tab as soon as it's picked), preview table,
 Generate into a
-project (`project_record` feature `acr_labels`), and a link to Cut & Stack with the PDF. Tests: tests/test_acr_labels.py
+project (`project_record` feature `acr_labels`), and a link to Cut & Stack with the PDF. Generate moves the upload into
+the project, and any earlier uploads of the same workbook with it (`_earlier_uploads`, named
+'… (earlier upload 13-12 09.42.00).xlsx'): uploading the file again while preparing the job no longer leaves copies loose. Tests: tests/test_acr_labels.py
 (sample file: tests/acr_fixture.py).
 
 ### 10.35 Cut & Stack (`engine/cut_stack/impose.py`, `/cut-stack`)
@@ -1936,7 +1941,9 @@ on top. Saved with `save_for_print`.
 `cut_lines` gives the cuts; the guide lists them largest first (each cut takes the far piece off). The page (app.py
 `cut_stack_page`): upload (kept as `projects/cutstack_<time>_<name>`) or `?folder=&file=` (a project's PDF), Preview
 (each choice's first sheet at 100 dpi as a JPEG, `preview_png(jpeg=True)`, two cards a row at most, each preview as
-wide as its card), Generate into a project (`cut_stack`). Tests: tests/test_cut_stack.py.
+wide as its card), Generate into a project (`cut_stack`); an uploaded PDF moves into it, with any earlier uploads of
+the same PDF (`_earlier_uploads` / `_move_earlier_uploads`, shared with ACR labels: every upload ends up in its
+project). Tests: tests/test_cut_stack.py.
 
 ## 11. `templates/*.html` — The Web Pages
 

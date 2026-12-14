@@ -93,6 +93,30 @@ def test_the_page_previews_the_choices_and_makes_the_pdf_in_a_project(client):
     out = next(f for f in os.listdir(projects / folder) if f.startswith('Cut and Stack 1'))
     assert len(fitz.open(projects / folder / out)) == 1 + 2  # the guide and 2 sheets
     assert 'a6_cards.pdf' in os.listdir(projects / folder)  # the source moved into the project (a safe file name)
+    # The dashboard card does it again with the same PDF: its Cut & Stack button opens the page with it
+    from urllib.parse import quote, quote_plus
+    card = c.get('/').get_data(as_text=True).replace('&amp;', '&')
+    assert any(f'/cut-stack?folder={q(folder)}&file=a6_cards.pdf' in card for q in (quote, quote_plus))
+    page = c.get(f'/cut-stack?folder={quote(folder)}&file=a6_cards.pdf').get_data(as_text=True)
+    assert 'name="folder"' in page and 'a6_cards.pdf' in page
+
+
+def test_earlier_uploads_of_the_pdf_go_into_the_project_too(client):
+    """Uploading the PDF again left the earlier copy loose at the top of projects/: Impose moves every upload of that
+    PDF into the project. Another PDF's upload isn't this job's: it stays."""
+    c, projects = client
+    c.post('/cut-stack', data={'pdf_file': (io.BytesIO(_pdf(6, 105, 148)), 'a6 cards.pdf'), 'sheet': 'A4',
+                               'per_sheet': '4', 'gap': '4', 'preview': '1'}, content_type='multipart/form-data')
+    upload = next(f for f in os.listdir(projects) if f.startswith('cutstack_'))
+    (projects / 'cutstack_261213_094200_a6_cards.pdf').write_bytes((projects / upload).read_bytes())  # an earlier upload
+    (projects / 'cutstack_261213_094500_other.pdf').write_bytes((projects / upload).read_bytes())     # another PDF
+    r = c.post('/cut-stack', data={'upload': upload, 'sheet': 'A4', 'per_sheet': '4', 'gap': '4', 'fit': 'scaled',
+                                   'generate': '1'}, follow_redirects=True)
+    assert 'Cut &amp; Stack PDF Ready!' in r.get_data(as_text=True)
+    folder = next(d for d in os.listdir(projects) if os.path.isdir(projects / d))
+    files = os.listdir(projects / folder)
+    assert 'a6_cards.pdf' in files and 'a6_cards (earlier upload 13-12 09.42.00).pdf' in files
+    assert sorted(f for f in os.listdir(projects) if os.path.isfile(projects / f)) == ['cutstack_261213_094500_other.pdf']
 
 
 def test_a_project_pdf_opens_straight_in_cut_and_stack(client):

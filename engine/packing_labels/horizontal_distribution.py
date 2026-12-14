@@ -567,6 +567,7 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
                 'contact': attn_text(val(r, cols['contact'])) if 'contact' in cols else '', 'install': install,
                 'address_1': parts.get('address_1', ''), 'address_2': line2,
                 **{k: parts.get(k, '') for k in ('suburb', 'state', 'postcode', 'country')},
+                'region': val(r, cols['region']) if 'region' in cols else '',  # the state's other name (pick_state)
                 'pack_no': p['order'], 'pack_name': p['name'], 'pack_columns': len(p['items']), 'pack_code': code, 'sub_codes': subs,
                 'code_cells': code_cells, 'code_source': p['code_source'], 'serial': serial, 'store_no': number,
                 'tab_no': tab_no, 'tab_name': ws.title, 'excel_rows': [r], 'items': items,

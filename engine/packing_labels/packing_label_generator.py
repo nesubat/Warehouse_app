@@ -266,6 +266,9 @@ def _header_field(header):
         return 'address_2' if re.search(r'(line|address|addr)\s*2\b', h) else 'address_1'
     if place_ok and ('suburb' in h or 'town' in words or 'city' in words or 'locality' in words): return 'suburb'
     if place_ok and 'state' in words: return 'state'
+    # Region: the state's other name (New Zealand addresses have regions). Kept beside the address, not in it:
+    # courier_export.pick_state uses it for NZ, and for Australia only when it holds a state (not Metro / Regional)
+    if place_ok and 'region' in words: return 'region'
     if place_ok and ('postcode' in h or 'post code' in h or 'postal code' in h or 'zip' in words): return 'postcode'
     if place_ok and 'country' in h: return 'country'
     if 'material' in h: return 'material'
@@ -284,7 +287,7 @@ MAPPABLE_FIELDS = (
     ('qty', 'Quantity', False), ('desc', 'Description', False),
     ('thumbnail', 'Thumbnail', False), ('dim_combined', 'Dimensions', False), ('dim_w', 'Width', False),
     ('dim_b', 'Breadth', False), ('dim_l', 'Length', False), ('dim_h', 'Height', False), ('dim_d', 'Depth', False), ('address_1', 'Address Line 1', False), ('address_2', 'Address Line 2', False),
-    ('suburb', 'Suburb', False), ('state', 'State', False), ('postcode', 'Postcode', False),
+    ('suburb', 'Suburb', False), ('state', 'State', False), ('region', 'Region', False), ('postcode', 'Postcode', False),
     ('country', 'Country', False), ('material', 'Material', False), ('notes', 'Notes', False),
 )
 
@@ -692,6 +695,7 @@ def parse_packing_data(excel_path, header_row, sheet_name=None, columns=None):
                 'contact': get_val('contact'),   # the Attn column
                 'install': install,
                 **{k: address_parts.get(k, '') for k in ADDRESS_FIELDS},
+                'region': get_val('region'),  # the state's other name (courier_export.pick_state)
                 'excel_rows': [],
                 'items': []
             }

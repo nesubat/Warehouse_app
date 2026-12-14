@@ -25,16 +25,44 @@ NZ_REGIONS = {'AUK', 'BOP', 'CAN', 'CIT', 'GIS', 'HKB', 'MBH', 'MWT', 'NSN', 'NT
 STATES = AU_STATES | NZ_REGIONS
 _STATE_PATTERN = "|".join(sorted(STATES))
 COUNTRIES = {'australia': 'AU', 'au': 'AU', 'aus': 'AU', 'new zealand': 'NZ', 'nz': 'NZ', 'nzl': 'NZ'}
+# New Zealand's regions by name (as _norm writes them): a Region column usually spells them out ('Auckland')
+NZ_REGION_NAMES = {'northland', 'auckland', 'waikato', 'bay of plenty', 'gisborne', 'hawkes bay', 'hawke s bay',
+                   'taranaki', 'manawatu whanganui', 'manawatu wanganui', 'wellington', 'tasman', 'nelson',
+                   'marlborough', 'west coast', 'canterbury', 'otago', 'southland', 'chatham islands'}
+
+
+def _is_nz_region(text):
+    """A New Zealand region, by code ('AUK') or name ('Auckland'). TAS is Tasmania: on its own it means Australia."""
+    return _tidy(text).upper() in NZ_REGIONS - AU_STATES or _norm(text) in NZ_REGION_NAMES
 
 
 def _country(column_value, state):
-    """Country column if given, else NZ for a New Zealand-only region code, else AU."""
+    """Country column if given, else NZ for a New Zealand-only region (code or name), else AU."""
     named = COUNTRIES.get(_norm(column_value))
     if named:
         return named
     if _tidy(column_value):
         return _tidy(column_value).upper()
-    return 'NZ' if state in NZ_REGIONS - AU_STATES else 'AU'
+    return 'NZ' if _is_nz_region(state) else 'AU'
+
+
+def pick_state(state, region, country=''):
+    """The state from a State column and a Region column, which are one field under two names: a New Zealand address
+    takes the Region, an Australian one the State, and either stands in for the other when only one is filled.
+    An Australian list's Region is often Metro / Regional, so for Australia a Region is used only when it is a
+    state ('VIC', 'Victoria'): otherwise the state stays blank (the official data and verified addresses can fill it)
+    rather than wrong. The country is the Country column's, else NZ when a New Zealand region is given and the State
+    isn't Australian, else AU. Returns the text as the file has it."""
+    state, region = _tidy(state), _tidy(region)
+    country = COUNTRIES.get(_norm(country)) or _tidy(country).upper()
+    if not country:
+        australian = _state_code(state) in AU_STATES
+        country = 'NZ' if not australian and (_is_nz_region(region) or _is_nz_region(state)) else 'AU'
+    if country == 'NZ':
+        return region or state
+    if country == 'AU':
+        return state or (region if _state_code(region) in AU_STATES else '')
+    return state or region
 COMPANY_WORDS = {
     'sign', 'signs', 'signage', 'storage', 'pty', 'ltd', 'group', 'services', 'service', 'print', 'printing',
     'display', 'displays', 'install', 'installs', 'installations', 'solutions', 'co', 'company', 'graphics',
@@ -601,10 +629,12 @@ def resolve_destination(group):
                                     attn if _norm(attn) != _norm(receiver) else '') if x)
 
     line1, line2 = _split_lines(p['street'])
-    # As always: what the address cell spells out wins over the Suburb / State / Postcode columns
-    state = p['state'] or col_state
+    # As always: what the address cell spells out wins over the Suburb / State / Postcode columns. State and Region
+    # columns are one field: Region for New Zealand, State for Australia (pick_state)
+    country_given = _tidy(group.get('country')) or p['country']
+    state = p['state'] or pick_state(col_state, group.get('region'), country_given)
     state = _state_code(state) or _tidy(state).upper()
-    country = _country(_tidy(group.get('country')) or p['country'], state)
+    country = _country(country_given, state)
     postcode = normalize_postcode(p['postcode'] or col_postcode, country)  # 3149.0 / 803 from numeric cells -> 3149 / 0803
     return {
         'receiver': receiver, 'contact': contact,

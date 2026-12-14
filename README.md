@@ -104,6 +104,7 @@ Upload a PDF, choose the sheet (A4, A3, SRA3, A5, Letter, Tabloid) and how many 
 *   **At 100% with a gap** (2 mm by default) when the pages fit; otherwise the page says so and shows the choices, each as its first sheet: scaled down to fit, butted together at 100%, or fewer to a sheet.
 *   **Guide sheet first:** each position's pile number, printed and cut with the stack so every pile has its number on top, and the guillotine settings in cutting order, as big as the sheet allows (up to 11 pt, in a margin or across the first row, whose numbers then shrink below it; never over another text).
 *   **Crop marks** on every sheet, each with its distance from the sheet's left / top edge in mm, in bold. The numbers are exact in the file; a printer can shift the print 1–2 mm, so test-cut the first sheet and follow the marks where they differ.
+*   **Saved in a project with its PDF** (and any earlier uploads of it: every upload ends up in its project). The project's dashboard card has a **✂️ Cut & Stack** button that opens the page with that PDF again, to redo it on another sheet or with more or fewer to a sheet.
 *   **Quick on big files:** the marks are drawn once and every sheet is a copy of them, and each page keeps only its own fonts and images (a 175-page label file: 42 s before, under a second now).
 
 ### 5. 🚚 Courier Import (Generate Courier Import File)

@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 {% from '_nav.html' import nav with context %}
-{% set LABELS = {'receiver': 'Receiver', 'contact': 'Contact', 'line1': 'Address Line 1', 'line2': 'Address Line 2', 'suburb': 'Suburb', 'state': 'State', 'postcode': 'Postcode', 'country': 'Country', 'authority_to_leave': 'Authority to leave'} %}
+{% set LABELS = {'receiver': 'Receiver', 'contact': 'Contact', 'line1': 'Address Line 1', 'line2': 'Address Line 2', 'suburb': 'Suburb', 'state': 'State', 'region': 'Region', 'postcode': 'Postcode', 'country': 'Country', 'authority_to_leave': 'Authority to leave'} %}
 {% macro address(a, changed=[], show_removed=true) %}{% set parts = [] %}
     {%- for f in ['receiver', 'contact', 'line1', 'line2', 'suburb', 'state', 'postcode', 'country'] -%}
         {%- if a.get(f) %}{% set _ = parts.append((f, ('Attn ' if f == 'contact' else '') ~ a[f], f in changed, false)) %}
@@ -150,7 +150,7 @@
                 <span class="av-pill av-same">{{ counts.same }} already up to date</span>
                 {% if counts.conflict %}<span class="av-pill av-conflict">{{ counts.conflict }} conflicting</span>{% endif %}
             </p>
-            <p class="av-hint">Columns read: {% for f in ['receiver', 'contact', 'line1', 'line2', 'suburb', 'state', 'postcode', 'country', 'authority_to_leave'] if f in columns %}{{ LABELS[f] }}{{ ', ' if not loop.last }}{% endfor %}. Changed parts are <mark>highlighted</mark>. Only address details are updated: saved receiver names and Attn stay as they are. For each row pick what to do — the suggested choice is already selected.</p>
+            <p class="av-hint">Columns read: {% for f in ['receiver', 'contact', 'line1', 'line2', 'suburb', 'state', 'region', 'postcode', 'country', 'authority_to_leave'] if f in columns %}{{ LABELS[f] }}{{ ', ' if not loop.last }}{% endfor %}. Changed parts are <mark>highlighted</mark>. Only address details are updated: saved receiver names and Attn stay as they are. For each row pick what to do — the suggested choice is already selected.</p>
 
             {% set actionable = proposals|rejectattr('status', 'equalto', 'same')|list %}
             {% set up_to_date = proposals|selectattr('status', 'equalto', 'same')|list %}
