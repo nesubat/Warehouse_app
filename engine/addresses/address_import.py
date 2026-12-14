@@ -20,7 +20,11 @@ import os
 
 from engine.packing_labels.packing_label_generator import _norm, normalize_postcode
 from engine.addresses.address_match import best_match, best_by_address, address_score, suggestions
-from engine.courier.courier_export import pick_state
+from engine.courier.courier_export import pick_state, COUNTRIES
+from engine.addresses import nz_regions
+from engine.core import app_log
+
+log = app_log.get('book')
 
 # Only the columns the address book needs are read; everything else in the file is ignored.
 # Each field is recognised by keywords in its header (ignoring capitals and punctuation), so other
@@ -347,6 +351,13 @@ def _verify_into(book, entry, new):
     Attn names saved at the old address get the corrected address too. Returns how many copies were folded in."""
     fields = {f: new[f] for f in UPDATE_FIELDS if f in new}
     place = {f: fields[f] for f in PLACE_FIELDS if f in fields}
+    # A New Zealand address the portal verified with another region code: the portal's code for that region is learnt,
+    # so the courier CSVs send it from now on (nz_regions)
+    country = str(new.get('country') or entry.get('country') or '')
+    if 'state' in new and (COUNTRIES.get(_norm(country)) or country.strip().upper()) == 'NZ':
+        region = nz_regions.learn(entry.get('state'), new['state'])
+        if region:
+            log.info("NZ region %s: the courier portal's code is now %s (Update in bulk)", region, new['state'].upper())
     verified = {**entry, **place}
     stale = [e for e in book.same_identity(entry) if address_score(verified, e) >= SAME_PLACE]
     # Who else is saved at the old address, read before anything changes

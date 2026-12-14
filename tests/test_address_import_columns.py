@@ -74,4 +74,38 @@ def test_distribution_files_read_region_as_the_states_other_name():
     assert au['state'] == "" and au['country'] == "AU"        # never METRO on the courier CSV
     nz = resolve_destination({'store_name': "Ponsonby", 'address_1': "12 Ponsonby Rd", 'suburb': "Grey Lynn",
                               'postcode': "1011", 'state': "", 'region': "Auckland"})
-    assert nz['state'] == "AUCKLAND" and nz['country'] == "NZ"
+    assert nz['state'] == "AUCK" and nz['country'] == "NZ"  # the courier portal's code (nz_regions)
+
+
+def test_new_zealand_regions_go_to_the_courier_as_the_portals_codes():
+    from engine.courier.courier_export import _apply_edit
+    nz = {'store_name': "Ponsonby", 'address_1': "12 Ponsonby Rd", 'suburb': "Grey Lynn", 'postcode': "1011"}
+    for written in ("Auckland", "AUK", "AUC", "auckland", "AUCK"):
+        assert resolve_destination({**nz, 'region': written})['state'] == "AUCK"
+    assert resolve_destination({**nz, 'state': "Manawatu-Whanganui"})['state'] == "MANA"
+    assert resolve_destination({**nz, 'state': "TAS", 'country': "NZ"})['state'] == "TASM"  # Tasman, in NZ
+    tas = resolve_destination({'store_name': "Hobart", 'address_1': "1 Elizabeth St", 'suburb': "Hobart",
+                               'postcode': "7000", 'state': "TAS"})
+    assert tas['state'] == "TAS" and tas['country'] == "AU"  # TAS on its own: Tasmania
+    # typed in the preview's edit form
+    dest = resolve_destination({**nz, 'region': "Auckland"})
+    assert _apply_edit(dest, {'state': "Canterbury"})['state'] == "CANT"
+
+
+def test_update_in_bulk_learns_the_portals_code_for_a_region(tmp_path, monkeypatch):
+    from engine.addresses import nz_regions
+    from engine.addresses.address_book import AddressBook
+    from engine.addresses.address_import import _verify_into
+    monkeypatch.setenv('WAREHOUSE_NZ_REGION_CODES', str(tmp_path / 'nz_region_codes.json'))
+    book = AddressBook(str(tmp_path / 'book.db'))
+    entry = book.create({'receiver': "Ponsonby", 'line1': "12 Ponsonby Rd", 'suburb': "GREY LYNN", 'state': "AUCK",
+                         'postcode': "1011", 'country': "NZ"})
+    entry = book.get(entry['id']) if isinstance(entry, dict) and 'id' in entry else entry
+    _verify_into(book, entry, {'line1': "12 Ponsonby Rd", 'suburb': "GREY LYNN", 'state': "AKL", 'postcode': "1011",
+                               'country': "NZ"})
+    assert nz_regions.code_for("Auckland") == "AKL"  # from now on
+    assert resolve_destination({'store_name': "Ponsonby", 'address_1': "12 Ponsonby Rd", 'suburb': "Grey Lynn",
+                                'postcode': "1011", 'region': "Auckland"})['state'] == "AKL"
+    # an old code or the name from the portal teaches nothing
+    assert nz_regions.learn("Canterbury", "CAN") is None and nz_regions.learn("Canterbury", "Canterbury") is None
+    assert nz_regions.code_for("Canterbury") == "CANT"

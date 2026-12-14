@@ -14,6 +14,7 @@ from datetime import date
 
 from engine.packing_labels.packing_label_generator import _address_key, _norm, assign_label_numbers, assign_barcodes, normalize_postcode, STREET_TYPES
 from engine.courier.packing_specs import SpecStore, MAX_KG, _num as _round_to, split_count
+from engine.addresses import nz_regions
 
 AU_STATES = {'VIC', 'NSW', 'QLD', 'SA', 'WA', 'TAS', 'NT', 'ACT'}
 # New Zealand regions: the official ISO 3166-2:NZ codes, plus the codes Toll's portal uses
@@ -25,15 +26,18 @@ NZ_REGIONS = {'AUK', 'BOP', 'CAN', 'CIT', 'GIS', 'HKB', 'MBH', 'MWT', 'NSN', 'NT
 STATES = AU_STATES | NZ_REGIONS
 _STATE_PATTERN = "|".join(sorted(STATES))
 COUNTRIES = {'australia': 'AU', 'au': 'AU', 'aus': 'AU', 'new zealand': 'NZ', 'nz': 'NZ', 'nzl': 'NZ'}
-# New Zealand's regions by name (as _norm writes them): a Region column usually spells them out ('Auckland')
-NZ_REGION_NAMES = {'northland', 'auckland', 'waikato', 'bay of plenty', 'gisborne', 'hawkes bay', 'hawke s bay',
-                   'taranaki', 'manawatu whanganui', 'manawatu wanganui', 'wellington', 'tasman', 'nelson',
-                   'marlborough', 'west coast', 'canterbury', 'otago', 'southland', 'chatham islands'}
 
 
 def _is_nz_region(text):
-    """A New Zealand region, by code ('AUK') or name ('Auckland'). TAS is Tasmania: on its own it means Australia."""
-    return _tidy(text).upper() in NZ_REGIONS - AU_STATES or _norm(text) in NZ_REGION_NAMES
+    """A New Zealand region, by code ('AUK', the portal's 'AUCK') or name ('Auckland'). TAS is Tasmania: on its own it
+    means Australia."""
+    return _tidy(text).upper() in NZ_REGIONS - AU_STATES or nz_regions.is_region(text)
+
+
+def _nz_code(state, country):
+    """A New Zealand address's region as the courier portal's code ('Auckland', 'AUK' -> 'AUCK': nz_regions); any other
+    state as it is."""
+    return (nz_regions.code_for(state) or state) if country == 'NZ' and state else state
 
 
 def _country(column_value, state):
@@ -635,6 +639,7 @@ def resolve_destination(group):
     state = p['state'] or pick_state(col_state, group.get('region'), country_given)
     state = _state_code(state) or _tidy(state).upper()
     country = _country(country_given, state)
+    state = _nz_code(state, country)
     postcode = normalize_postcode(p['postcode'] or col_postcode, country)  # 3149.0 / 803 from numeric cells -> 3149 / 0803
     return {
         'receiver': receiver, 'contact': contact,
@@ -703,6 +708,7 @@ def _apply_edit(dest, edit):
         dest['country'] = _country(edit['country'], dest['state'])
     elif 'state' in edit and dest['country'] in ('AU', 'NZ'):
         dest['country'] = _country('', dest['state'])
+    dest['state'] = _nz_code(dest['state'], dest['country'])
     dest['postcode'] = normalize_postcode(dest['postcode'], dest['country'])
     if 'authority_to_leave' in edit:
         dest['authority_to_leave'] = bool(edit['authority_to_leave'])

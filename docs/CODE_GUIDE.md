@@ -872,7 +872,7 @@ Shown in the app as **📦 Packing Labels** — the *Label Maker for Vertical Di
 | Dimensions | `DIMENSION_WORDS`: `size` / `sizes` / `dimension(s)` / `dims` (not a size of something else: `Store Size`, `Carton Size`, `Size Code` … `NOT_ITEM_SIZE`); a part (`Width`, `Size W (mm)`, `Dimension H`) is checked first | No |
 | Address line 1 / 2 | `address` or `street`; line 2 when it says `line 2` / `address 2` | No |
 | Suburb, State, Postcode, Country | `suburb` / `town` / `city`, the word `state`, `postcode` / `post code` / `zip`, `country` | No |
-| Region | the word `region`: the state's other name. `courier_export.pick_state` takes the Region for a New Zealand address and the State for an Australian one; an Australian Region is used only when it is a state (VIC), never Metro / Regional. Update in bulk does the same | No |
+| Region | the word `region`: the state's other name. `courier_export.pick_state` takes the Region for a New Zealand address and the State for an Australian one; an Australian Region is used only when it is a state (VIC), never Metro / Regional. Update in bulk does the same. A New Zealand region goes to the courier as the portal's code (`engine/addresses/nz_regions.py`: Auckland / AUK / AUC -> AUCK), learnt anew from Update in bulk (`data/nz_region_codes.json`) | No |
 | Material | `material` | No |
 | Notes | `note` | No |
 | Install | `install` (so `Installer` works too) | **Yes** — `Y`/`Yes`/`True` = installer; `N`, blank or anything else = store |

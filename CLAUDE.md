@@ -34,7 +34,8 @@ Code is grouped by feature under `engine/`; `app.py` (routes) stays at the top a
   `courier_services.py` the service list and each group's logo (`data/courier_services.json`; all logos in
   `data/courier logos/`: `<group id>.png` cut by `logo_sheet.py`, dropped ones `logo-<hash>.png`); Stitch Labels puts the logo in the label's slot.
 - `engine/addresses/`: `address_book.py`, `address_match.py`, `address_import.py` (bulk update), `address_reference.py`
-  (official G-NAF / LINZ data), `collectors.py` (who collects from the warehouse and their courier-region colour; Kyle's
+  (official G-NAF / LINZ data), `nz_regions.py` (NZ regions -> the courier portal's codes, AUCK …; Update in bulk
+  learns new ones into `data/nz_region_codes.json`), `collectors.py` (who collects from the warehouse and their courier-region colour; Kyle's
   red on yellow, Gessie blue, 'client' green are standard; script.js section 30 copies its rules, change both together).
 - `engine/packing_labels/label_stitcher.py` puts courier labels on packing labels by the code in their Item Ref.
 - `engine/acr_labels/acr_labels.py` ACR labels (Generate Labels' second group, `/acr-labels`): Zebra 4.09 x 5.71" labels

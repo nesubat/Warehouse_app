@@ -37,6 +37,8 @@ ITEMS = {  # key: (label, what it holds, file in data/, import modes)
                       'service_code_usage.json', ('replace',)),
     'address_data_settings': ('Address data settings', 'Your LINZ API key and when the address data was last checked '
                               '(not the address data itself)', 'address_reference.json', ('replace',)),
+    'nz_region_codes': ('NZ region codes', "The courier portal's code for each New Zealand region, kept up to date by "
+                        'Update in bulk (engine/addresses/nz_regions.py)', 'nz_region_codes.json', ('replace',)),
 }
 
 
@@ -87,6 +89,10 @@ def _summary(key, path=None, book=None, data=None):
         if key == 'address_data_settings':
             return ("LINZ API key saved" if data.get('linz_key') else "no LINZ API key") + \
                    (f", last checked {data['last_checked'][:10]}" if data.get('last_checked') else '')
+        if key == 'nz_region_codes':
+            learnt = data.get('codes') or {}
+            return f"{len(learnt)} code{'s' if len(learnt) != 1 else ''} learnt from the portal" + \
+                   (f" ({', '.join(f'{r} {c}' for r, c in list(learnt.items())[:3])})" if learnt else '')
     except Exception:
         return ''
     return ''
