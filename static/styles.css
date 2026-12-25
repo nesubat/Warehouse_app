@@ -2283,7 +2283,8 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-pallet-count { color: #5d6d7e; }
 .pl-page .pl-pallet-where { display: block; margin-top: 2px; color: #2c3e50; font-size: 12px; }
 .pl-page .pl-pallet-ask, .pl-page .pl-pallet-note { display: block; margin-top: 2px; color: #7f8c8d; font-size: 12px; }
-.pl-page .pl-pallet-ask[hidden], .pl-page .pl-pallet-note[hidden] { display: none; }
+.pl-page .pl-pallet-join { display: block; margin-top: 2px; color: #7f8c8d; font-size: 12px; }
+.pl-page .pl-pallet-ask[hidden], .pl-page .pl-pallet-note[hidden], .pl-page .pl-pallet-join[hidden] { display: none; }
 .pl-page .pl-pallet-swatch { flex: none; width: 18px; height: 18px; border: 2px dashed #e0a96d; border-radius: 4px; }
 .pl-page .pl-pallet-on .pl-pallet-swatch { border: 0; background: var(--pallet-fill); }
 .pl-page .pl-pallet-on .pl-pallet-name { color: var(--pallet-fill); }
@@ -2311,8 +2312,8 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-pallet-mixed { display: block; margin-top: 3px; color: #9a6700; font-size: 11px; }
 .pl-page .pl-pallet-mixed[hidden] { display: none; }
 
-/* Bulk packs (pallets) above the consignment table: a card per pallet in its colour, with its courier CSV entry
-   (address, Packing Spec, size, weight) and the packs on it */
+/* Bulk packs above the consignment table: a card per bulk pack in its colour, with its courier CSV entry (address,
+   service, Packing Spec, size, weight) and its consignments' rows, compact: a tick box for Split, ▸ for their packs */
 .pl-page .pl-bulk { margin: 14px 0 10px; }
 .pl-page .pl-bulk-head { font-size: 14px; margin-bottom: 4px; }
 .pl-page .pl-bulk-stale { margin: 4px 0; color: #9a6700; font-size: 12px; font-weight: 600; }
@@ -2323,10 +2324,25 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-bulk-label { color: #5d6d7e; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
 .pl-page .pl-bulk-fields { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
 .pl-page .pl-bulk-spec { width: 170px; padding: 4px 6px; font-size: 13px; color: #2c3e50; border: 1px solid #bdc3c7; border-radius: 3px; }
-.pl-page .pl-bulk-packs { margin-top: 6px; }
-.pl-page .pl-bulk-packs summary { cursor: pointer; color: #2c3e50; font-weight: 600; }
-.pl-page .pl-bulk-packs ul { margin: 4px 0 0; padding-left: 18px; }
-.pl-page .pl-bulk-packs li + li { margin-top: 2px; }
+.pl-page .pl-bulk-split { margin-left: auto; }
+.pl-page .pl-bulk-split:disabled { opacity: .4; cursor: not-allowed; }  /* nothing ticked yet */
+.pl-page .pl-bulk-service-field { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; color: #5d6d7e; }
+.pl-page .pl-bulk-service { max-width: 340px; padding: 3px 6px; font-size: 13px; color: #2c3e50; border: 1px solid #bdc3c7; border-radius: 3px; background: #fff; }
+.pl-page .pl-bulk-table { margin-top: 8px; }
+.pl-page .pl-bulk-table td { padding: 5px 8px; }
+.pl-page .pl-bulk-table .pl-service-cell { display: none; }  /* the card's Service is the one that counts */
+/* In a bulk pack the tick box and Split stand in for the row's own switch and picker; Collect shows when it's open */
+.pl-page .pl-bulk-member .pl-pallet-switch, .pl-page .pl-bulk-member .pl-pallet-pick,
+.pl-page .pl-bulk-member .pl-tag-pallet, .pl-page .pl-bulk-member .pl-pallet-mixed { display: none; }
+.pl-page .pl-bulk-member:not(.pl-bulk-open):not(.pl-editing) .pl-collect { display: none; }
+.pl-page .pl-bulk-member:not(.pl-bulk-open) .pl-items, .pl-page .pl-bulk-member:not(.pl-bulk-open) .pl-items-label { display: none; }
+.pl-page .pl-bulk-member.pl-bulk-open .pl-bulk-summary { display: none; }
+.pl-page .pl-bulk-summary { margin-top: 3px; color: #5d6d7e; font-size: 12px; }
+.pl-page .pl-bulk-pickers { display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; vertical-align: middle; }
+.pl-page .pl-bulk-check { width: 15px; height: 15px; margin: 0; cursor: pointer; accent-color: var(--pallet-fill, #3498db); }
+.pl-page .pl-bulk-toggle { width: 22px; height: 20px; padding: 0; border: 1px solid #d5dbdf; border-radius: 4px; background: #fff; color: #2c3e50; font-size: 11px; line-height: 1; cursor: pointer; }
+.pl-page .pl-bulk-toggle:hover { border-color: #95a5a6; }
+.pl-page .pl-bulk-toggle:focus-visible, .pl-page .pl-bulk-check:focus-visible { outline: 2px solid #3498db; outline-offset: 1px; }
 
 /* Generate Labels: Packing labels | ACR labels, above the vertical / horizontal switch */
 .pl-page .pl-group-switch { margin-bottom: 10px; }

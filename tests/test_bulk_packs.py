@@ -2,7 +2,7 @@
 bulk pack's own Packing Spec (Pallet1200800500, CS700600300) puts those stores' packs on one pallet. Each pallet is
 one courier CSV entry of its own (its size, weight and item type from that spec; the weight can be changed in the
 preview), never stitched: its courier label goes on the pallet. The packs on it get no CSV row and no courier label;
-their labels say 'PALLET 1' and 'PACK 3 OF 6' (a '2 x' pack is one pack: one label, no BOX watermark). The app still
+their labels say 'BULK PACK 1' and 'PACK 3 OF 6' (a '2 x' pack is one pack: one label, no BOX watermark). The app still
 suggests a pallet for people at one address left off it, also when the address isn't complete yet.
 
 The sample files here are made up, laid out like the real ones: store rows, address columns (postcode headed 'P/C'),
@@ -140,23 +140,23 @@ def test_the_file_makes_the_pallets_and_each_is_one_courier_csv_entry(bulk_file)
     p1 = by["Sport Hub Miranda"]['pallet']
     assert p1 is by["Sport Hub Parramatta"]['pallet'] is by["Sport Hub Penrith"]['pallet']
     assert (p1['name'], p1['cells'], p1['spec'], p1['size_cm'], p1['item_type']) == \
-           ("PALLET 1", "H7:H9", "Pallet1200800500", (120, 80, 50), "Pallet")
-    assert by["Sport Hub Bondi"]['pallet']['name'] == "PALLET 2" and by["Sport Hub Bondi"]['pallet']['spec'] == "CS700600300"
+           ("BULK PACK 1", "H7:H9", "Pallet1200800500", (120, 80, 50), "Pallet")
+    assert by["Sport Hub Bondi"]['pallet']['name'] == "BULK PACK 2" and by["Sport Hub Bondi"]['pallet']['spec'] == "CS700600300"
     assert by["Sport Hub Erina"]['pallet'] is None and by["Sport Hub Dubbo"]['pallet'] is None
     # In the courier CSV: the stores off the pallets, then one entry per pallet; the packs on them have no rows
     sent, sent_cartons = sendable(cons, cartons)
     assert sorted(c['destination']['receiver'] for c in sent) == ["Sport Hub Dubbo", "Sport Hub Erina"]
     bulk_cons, bulk_cartons = bulk_entries(cons)
     assert [(x['bulk'], x['packing_spec'], x['size_cm'], x['weight_kg'], x['item_type'], x['store']) for x in bulk_cartons] == [
-        ("PALLET 1", "Pallet1200800500", (120, 80, 50), 200, "Pallet", "Sport Hub Miranda"),
-        ("PALLET 2", "CS700600300", (70, 60, 30), 2, "Carton", "Sport Hub Bondi")]
+        ("BULK PACK 1", "Pallet1200800500", (120, 80, 50), 200, "Pallet", "Sport Hub Miranda"),
+        ("BULK PACK 2", "CS700600300", (70, 60, 30), 2, "Carton", "Sport Hub Bondi")]
     assert bulk_cons[0]['destination']['line1'] == "600 The Kingsway" and bulk_cons[0]['number'] == by["Sport Hub Miranda"]['number']
 
 
 def test_the_packs_on_a_pallet_are_counted_in_label_order_and_a_two_box_pack_is_one(bulk_file):
     cons, cartons, _ = build_consignments(groups_of(bulk_file))
     on = [(x['store'], x['packing_spec'], x['pallet']['x'], x['pallet']['n']) for x in cartons
-          if x['pallet'] and x['pallet']['name'] == "PALLET 1"]
+          if x['pallet'] and x['pallet']['name'] == "BULK PACK 1"]
     # Pack 1 for Miranda and Parramatta, then pack 2 for Miranda ('2 x': one pack) and Penrith: 4 packs
     assert [n for *_, n in on] == [4, 4, 4, 4] and [x for _, _, x, _ in on] == [1, 2, 3, 4]
     assert ("Sport Hub Miranda", "2 x OB400150150", 3, 4) in on
@@ -175,9 +175,9 @@ def test_the_preview_can_take_a_store_off_its_files_pallet_or_move_it(bulk_file)
     assert by["Sport Hub Penrith"]['pallet'] is None
     assert by["Sport Hub Bondi"]['pallet'] is by["Sport Hub Miranda"]['pallet'] and by["Sport Hub Bondi"]['pallet']['mixed']
     # Off the pallet at the pallet's address: suggested again, by its number
-    line = next(w for w in warnings if w.startswith("Same address as PALLET 1"))
+    line = next(w for w in warnings if w.startswith("Same address as BULK PACK 1"))
     assert f"#{by['Sport Hub Penrith']['number']} Sport Hub Penrith" in line
-    assert any(w.startswith("Bulk pack PALLET 1 holds different addresses") for w in warnings)
+    assert any(w.startswith("Different addresses in BULK PACK 1") for w in warnings)
 
 
 def test_a_store_at_a_pallets_address_but_not_in_its_cell_is_suggested(bulk_file):
@@ -185,7 +185,7 @@ def test_a_store_at_a_pallets_address_but_not_in_its_cell_is_suggested(bulk_file
     by = by_receiver(cons)
     erina = by["Sport Hub Erina"]
     assert erina['pallet'] is None and erina['pallet_set'] is by["Sport Hub Miranda"]['pallet_set']  # under its banner
-    line = next(w for w in warnings if w.startswith("Same address as PALLET 1, not on it"))
+    line = next(w for w in warnings if w.startswith("Same address as BULK PACK 1, not in it"))
     assert f"#{erina['number']} Sport Hub Erina" in line and "600 The Kingsway" in line
 
 
@@ -195,7 +195,7 @@ def test_an_address_without_a_postcode_still_gets_its_neighbours_suggested(bulk_
     a, b = by["Sport Hub Ballina"], by["Sport Hub Ballina Fair"]
     assert a['no_address'] and b['no_address']  # no postcode yet
     assert a['pallet_set'] and a['pallet_set'] is b['pallet_set']  # '84 Kerr Street' / '84 Kerr St': one place
-    assert any(w.startswith("Same address, not on a pallet") and f"#{a['number']}" in w for w in warnings)
+    assert any(w.startswith("Same address, not in a bulk pack") and f"#{a['number']}" in w for w in warnings)
     # A suburb alone isn't an address to suggest by
     lone = {k: {**g, 'address_1': ''} for k, g in groups_of(bulk_file).items()}
     cons, _, _ = build_consignments(lone)
@@ -212,7 +212,7 @@ def test_a_pallet_with_no_complete_address_has_no_courier_entry_and_says_so(bulk
     pallet = by_receiver(cons)["Sport Hub Ballina"]['pallet']
     assert pallet['goes_to'] is None and pallet['spec'] == '' and pallet['weight_kg'] == 200  # the page's pallet weight
     assert all(x['bulk'] != pallet['name'] for x in bulk_entries(cons)[1])
-    assert any(w.startswith(f"Bulk pack {pallet['name']} has no complete address") for w in warnings)
+    assert any(w.startswith(f"{pallet['name']} has no complete address") for w in warnings)
 
 
 def test_the_bulk_packs_weight_and_spec_typed_in_the_preview_go_in_the_csv(bulk_file):
@@ -231,7 +231,7 @@ def test_the_courier_csvs_have_one_row_per_pallet_after_the_packs(bulk_file, tmp
     bulk_cons, bulk_cartons = bulk_entries(cons)
     refs = [(f"{n:02d}T1QWX{chr(65 + n)} {x['store']}", f"{n:02d}T1QWX{chr(65 + n)}") for n, x in enumerate(sent_cartons)]
     bulk_refs = bulk_item_references(bulk_cartons, [code for _, code in refs])
-    assert [re.match(r"PALLET\d[A-Z]{4} ", ref) is not None for ref, _ in bulk_refs] == [True, True]
+    assert [re.match(r"BULKPACK\d[A-Z]{4} ", ref) is not None for ref, _ in bulk_refs] == [True, True]
     assert not {code[-4:] for _, code in bulk_refs} & {code[-4:] for _, code in refs}  # never a pack's code
     items = open360_items(sent_cartons, sent) + open360_items(bulk_cartons, bulk_cons)
     write_open360_csv(str(tmp_path / "o360.csv"), items, "J900201", item_refs=refs + bulk_refs)
@@ -255,15 +255,15 @@ def test_the_courier_csvs_have_one_row_per_pallet_after_the_packs(bulk_file, tmp
 
 def test_a_one_pallet_bulk_pack_label_is_set_aside_by_stitch_never_matched_to_a_pack():
     known_packs = {"01T1P1ABCD", "02T1P1EFGH"}
-    label = "TIG Freight\nItem Ref: PALLET1QWXK Sport Hub Miranda\nItem Desc: Pallet1200800500"
+    label = "TIG Freight\nItem Ref: BULKPACK1QWXK Sport Hub Miranda\nItem Desc: Pallet1200800500"
     assert find_code(label, known_packs) is None
-    assert find_bulk_code(label, {"PALLET1QWXK", "PALLET2ZZZZ"}) == "PALLET1QWXK"
-    assert find_bulk_code("Item Ref: PALLET 1 QWXKSPORTHUB", {"PALLET1QWXK"}) == "PALLET1QWXK"  # run on, spaced
-    assert find_bulk_code("Item Ref: PALLET12QWXK", {"PALLET1QWXK"}) is None
+    assert find_bulk_code(label, {"BULKPACK1QWXK", "BULKPACK2ZZZZ"}) == "BULKPACK1QWXK"
+    assert find_bulk_code("Item Ref: BULK PACK 1 QWXKSPORTHUB", {"BULKPACK1QWXK"}) == "BULKPACK1QWXK"  # run on, spaced
+    assert find_bulk_code("Item Ref: BULKPACK12QWXK", {"BULKPACK1QWXK"}) is None
     # The packs on a pallet expect no courier label of their own
     slot = packing_slots({'stores': {}, 'not_in_courier_csv': [
-        {'item_reference': '01T1P1', 'store': 'Sport Hub Miranda', 'pallet': 'PALLET 1', 'collect': '', 'boxes': 1, 'box_pages': [2]}]})[0]
-    assert slot['not_in_csv'] and slot['collect'] == 'PALLET 1'
+        {'item_reference': '01T1P1', 'store': 'Sport Hub Miranda', 'pallet': 'BULK PACK 1', 'collect': '', 'boxes': 1, 'box_pages': [2]}]})[0]
+    assert slot['not_in_csv'] and slot['collect'] == 'BULK PACK 1'
 
 
 # ---------- the whole page: preview, Generate, Stitch ----------
@@ -311,8 +311,21 @@ def test_the_page_shows_each_bulk_pack_and_generates_its_csv_entry_labels_and_st
     assert "Bulk packs" in page and "from the file's Bulk packs cell H7:H9" in page
     assert 'value="Pallet1200800500"' in page and "120 × 80 × 50 cm" in page and 'data-pack="pallet:file:Running Zones!H7"' in page
     assert "Sport Hub Parramatta" in page[page.find('id="pl-bulk"'):page.find('id="pl-con-bar"')]
-    assert 'data-bulk="file:Running Zones!H7"' in page  # the rows start on their pallet
-    assert "Same address as PALLET 1, not on it" in page  # Erina, suggested
+    assert 'data-bulk="file:Running Zones!H7"' in page  # the rows start in their bulk pack
+    # A bulk pack's consignments are rows in its card, each with a tick box and ▸ for its packs, not in the table
+    # below; the card has Split and its courier CSV entry's Service (the service of the consignment it goes to)
+    cards = page[page.find('id="pl-bulk"'):page.find('id="pl-con-bar"')]
+    table = page[page.find('id="pl-con-table"'):page.find('</table>', page.find('id="pl-con-table"'))]
+    for store in ("Sport Hub Miranda", "Sport Hub Parramatta", "Sport Hub Penrith", "Sport Hub Bondi"):
+        assert f'data-name="{store}"' in cards and f'data-name="{store}"' not in table
+    for store in ("Sport Hub Erina", "Sport Hub Dubbo"):
+        assert f'data-name="{store}"' in table and f'data-name="{store}"' not in cards
+    assert cards.count('class="pl-bulk-check"') == 4 and cards.count('class="pl-bulk-toggle"') == 4
+    assert cards.count('pl-bulk-split') == 2 and cards.count('class="pl-bulk-service"') == 2
+    miranda = re.search(r'data-id="([^"]+)"[^>]*data-name="Sport Hub Miranda"', cards).group(1)
+    assert f'class="pl-bulk-service" data-row="{miranda}"' in cards
+    assert "Bulk pack</span></button>" in page and "Pallet</span></button>" not in page  # the switch says Bulk pack
+    assert "Same address as BULK PACK 1, not in it" in page  # Erina, suggested
     # Generate with the pallet's weight changed in its box
     service = app_module.SERVICE_STORE.services()[0]['code']
     gen = {**form, "generate": "1", "who_pays": "S", "service_code": service, "reference": "J900201", "project_name": "Running zones",
@@ -323,9 +336,9 @@ def test_the_page_shows_each_bulk_pack_and_generates_its_csv_entry_labels_and_st
     folder = next(p for p in projects.iterdir() if p.is_dir())
     names = os.listdir(folder)
     rows = list(csv.DictReader(open(folder / next(n for n in names if n.endswith("Open360.csv")), encoding="utf-8")))
-    pallets = [r for r in rows if r["Item Reference"].startswith("PALLET")]
-    assert [(r["Item Reference"].split()[0][:7], r["Item Weight"], r["Item Description"], r["Item Type"]) for r in pallets] == \
-           [("PALLET1", "320", "Pallet1200800500", "Pallet"), ("PALLET2", "2", "CS700600300", "Carton")]
+    pallets = [r for r in rows if r["Item Reference"].startswith("BULKPACK")]
+    assert [(r["Item Reference"].split()[0][:9], r["Item Weight"], r["Item Description"], r["Item Type"]) for r in pallets] == \
+           [("BULKPACK1", "320", "Pallet1200800500", "Pallet"), ("BULKPACK2", "2", "CS700600300", "Carton")]
     # The pallets' packs have no rows (Ballina's are in when the official data on this computer filled its postcode)
     receivers = {r["Receiver Name"] for r in rows}
     assert {"Sport Hub Miranda", "Sport Hub Bondi", "Sport Hub Erina", "Sport Hub Dubbo"} <= receivers
@@ -333,14 +346,14 @@ def test_the_page_shows_each_bulk_pack_and_generates_its_csv_entry_labels_and_st
     assert [r["Receiver Name"] for r in rows].count("Sport Hub Miranda") == 1 and rows[-2]["Receiver Name"] == "Sport Hub Miranda"
     # The label map: the packs on a pallet expect no courier label; the pallets' entries are known to Stitch
     labelmap = json.load(open(folder / next(n for n in names if n.endswith(".labelmap.json")), encoding="utf-8"))
-    assert [b['name'] for b in labelmap['bulk_packs']] == ["PALLET 1", "PALLET 2"]
+    assert [b['name'] for b in labelmap['bulk_packs']] == ["BULK PACK 1", "BULK PACK 2"]
     assert len(labelmap['bulk_packs'][0]['packs']) == 4 and labelmap['bulk_packs'][0]['csv_row'] == len(rows)
     on_pallet = [x for x in labelmap['not_in_courier_csv'] if x['pallet']]
     assert len(on_pallet) == 5 and all(x['boxes'] == 1 for x in on_pallet)
-    # The labels: the pallet's packs say PALLET 1 and PACK n OF 4, the '2 x' pack once and with no BOX watermark
+    # The labels: the bulk pack's packs say BULK PACK 1 and PACK n OF 4, the '2 x' pack once and with no BOX watermark
     pdf = fitz.open(folder / next(n for n in names if n.startswith("Packing Labels Only")))
     texts = [p.get_text() for p in pdf]
-    p1 = [t for t in texts if "PALLET 1" in t and "PACK " in t and " OF 4" in t]
+    p1 = [t for t in texts if "BULK PACK 1" in t and "PACK " in t and " OF 4" in t]
     assert len(p1) == 4 and not any("BOX 1 OF 2" in t for t in texts)
     # Stitch: courier labels booked from the CSV; the pallets' go 4-up after the packing labels, never on one
     courier = fitz.open()
@@ -350,9 +363,9 @@ def test_the_page_shows_each_bulk_pack_and_generates_its_csv_entry_labels_and_st
         page.insert_text((20, 300), f"Item Ref: {row['Item Reference']}", fontsize=10)
     result = stitch(str(folder), labelmap, [("courier.pdf", courier.tobytes())], str(folder / "Complete.pdf"))
     assert not result['unmatched'] and result['complete']
-    assert len(result['placed']) == len(rows) - 2 and [b['name'] for b in result['bulk']] == ["PALLET 1", "PALLET 2"]
+    assert len(result['placed']) == len(rows) - 2 and [b['name'] for b in result['bulk']] == ["BULK PACK 1", "BULK PACK 2"]
     report = fitz.open(folder / "Complete.pdf")[0].get_text()
-    assert "Bulk packs - one courier label each, not stitched" in report and "PALLET 1 (Pallet1200800500)" in report
+    assert "Bulk packs - one courier label each, not stitched" in report and "BULK PACK 1 (Pallet1200800500)" in report
 
 
 def test_courier_import_writes_one_entry_per_bulk_pack(client, bulk_file):
@@ -369,6 +382,35 @@ def test_courier_import_writes_one_entry_per_bulk_pack(client, bulk_file):
     folder = next(p for p in projects.iterdir() if p.is_dir())
     data = open(folder / next(n for n in os.listdir(folder) if n.endswith("Open360.csv")), encoding="utf-8").read()
     rows = list(csv.DictReader(io.StringIO(data)))
-    assert [r["Item Reference"] for r in rows if r["Item Reference"].startswith("PALLET")] == \
-           ["PALLET 1 - Sport Hub Miranda", "PALLET 2 - Sport Hub Bondi"]
+    assert [r["Item Reference"] for r in rows if r["Item Reference"].startswith("BULK PACK")] == \
+           ["BULK PACK 1 - Sport Hub Miranda", "BULK PACK 2 - Sport Hub Bondi"]
     assert not any(r["Receiver Name"] in ("Sport Hub Parramatta", "Sport Hub Penrith") for r in rows)
+
+
+def test_a_same_receiver_heading_goes_to_its_first_consignment_left_in_the_table():
+    """A bulk pack's consignments are shown in its card: a same-receiver group whose first one is in a card gets its
+    heading on the next one still in the table."""
+    import app as app_module
+    members = [{'number': 1, 'id': 'a'}, {'number': 2, 'id': 'b'}]
+    first = {'number': 1, 'pallet': {'no': 1}, 'group': {'id': 'g1', 'first': True, 'members': members}}
+    second = {'number': 2, 'pallet': None, 'group': {'id': 'g1', 'first': False, 'members': None}}
+    out = app_module._table_group_heads([first, second])
+    assert out[1]['group']['first'] and out[1]['group']['members'] == members
+    alone = {'number': 3, 'pallet': None, 'group': {'id': 'g2', 'first': True, 'members': members}}
+    assert app_module._table_group_heads([alone])[0]['group']['first']
+
+
+def test_a_long_bulk_pack_name_stays_on_one_line_of_the_labels_courier_box(tmp_path):
+    """'BULK PACK 12' shrinks to fit rather than being cut short: packers find their bulk pack by it."""
+    from engine.addresses.collectors import pallet_colour
+    from engine.packing_labels.packing_label_generator import generate_packing_labels, MARGIN, ZONE_A_W, ZONE_A_H
+    from test_pallets import _group
+    groups = {'a': _group('Rebel Brookvale (Warringah)', '12 Hall Street', 2, spec='2 x OB200200200', contact='Store Manager')}
+    p = {'no': 12, 'name': 'BULK PACK 12', 'colour': pallet_colour(12), 'x': 27, 'n': 29, 'boxes': 1,
+         'receiver': 'Rebel Brookvale (Warringah)', 'contact': 'Store Manager'}
+    pdf = tmp_path / 'labels.pdf'
+    generate_packing_labels(groups, str(pdf), ['job_no', 'qty'],
+                            {'a': {'address': '', 'receiver': p['receiver'], 'contact': p['contact'], 'sent': False, 'pallet': p}})
+    doc = fitz.open(pdf)
+    lines = [ln for ln in doc[0].get_text(clip=fitz.Rect(MARGIN, MARGIN, MARGIN + ZONE_A_W, MARGIN + ZONE_A_H)).split('\n') if ln]
+    assert len(doc) == 1 and lines[:2] == ['BULK PACK 12', 'PACK 27 OF 29']

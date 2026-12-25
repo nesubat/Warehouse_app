@@ -474,7 +474,7 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
     From the file: the Bulk packs column (c['file_pallet'], a merged cell over the stores that go together) puts a
     consignment on that cell's pallet. Chosen: any consignment can go on a pallet, alone or with any others, at any
     address, or come off one (edit 'pallet': its pallet's token or False, pallet_token): the preview wins over the
-    file. The ones with the same token are one pallet: c['pallet'] = {'no', 'name': 'PALLET 1', 'colour', 'where',
+    file. The ones with the same token are one pallet: c['pallet'] = {'no', 'name': 'BULK PACK 1', 'colour', 'where',
     'token', 'mixed', 'addresses', 'cells'}, numbered by their lowest consignment number, each with a colour of its own
     (collectors.pallet_colour). 'mixed': its consignments aren't all at one address (similar_addresses): the preview and
     the job report say so. Collect from warehouse wins: a collected consignment is never on a pallet.
@@ -528,7 +528,7 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
         if token not in pallets:
             no = len(pallets) + 1
             d = c['destination']
-            pallets[token] = {'no': no, 'name': f"PALLET {no}", 'colour': pallet_colour(no), 'token': token,
+            pallets[token] = {'no': no, 'name': f"BULK PACK {no}", 'colour': pallet_colour(no), 'token': token,
                               'where': ", ".join(p for p in (d['line1'] or d['line2'], d['suburb']) if p),
                               'mixed': False, 'addresses': [], 'members': []}
         p = pallets[token]
@@ -583,23 +583,23 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
         who = ", ".join(f"#{m['number']} {m['destination']['receiver']}" for m in loose)
         if on_one and loose:
             one = len(loose) == 1
-            warnings.append(f"Same address as {names}, not on it: {who} ({s['where']}). Switch its Pallet on to put "
-                            f"{'it' if one else 'them'} on {names}, or leave {'it' if one else 'them'} to go on "
+            warnings.append(f"Same address as {names}, not in it: {who} ({s['where']}). Switch its Bulk pack on to put "
+                            f"{'it' if one else 'them'} in {names}, or leave {'it' if one else 'them'} to go on "
                             f"{'its' if one else 'their'} own.")
         elif not on_one and len(loose) > 1:
-            warnings.append(f"Same address, not on a pallet: {who} ({s['where']}). Combine to make pallets if they go "
+            warnings.append(f"Same address, not in a bulk pack: {who} ({s['where']}). Combine into a bulk pack if they go "
                             f"together.")
     for p in sorted(pallets.values(), key=lambda p: p['no']):
         numbers = ", ".join(f"#{n}" for n in p['numbers'])
         if p['goes_to'] is None:
-            warnings.append(f"Bulk pack {p['name']} has no complete address ({numbers}): give one of them an address with "
-                            f"✏️. Until then it's left out of the courier CSV.")
+            warnings.append(f"{p['name']} has no complete address ({numbers}): give one of them an address with ✏️. Until "
+                            f"then it's left out of the courier CSV.")
         elif p['size_cm'] is None:
-            warnings.append(f"No size for bulk pack {p['name']} ({p['spec'] or 'no Packing Spec yet'}, {numbers}): type its "
-                            f"Packing Spec in its Bulk packs box (e.g. Pallet1200800500). Until then its dimensions are "
-                            f"left blank in the courier CSV.")
+            warnings.append(f"No size for {p['name']} ({p['spec'] or 'no Packing Spec yet'}, {numbers}): type its Packing "
+                            f"Spec in its card under Bulk packs (e.g. Pallet1200800500). Until then its dimensions are left "
+                            f"blank in the courier CSV.")
         if p['mixed'] and p['goes_to'] is not None:
-            warnings.append(f"Bulk pack {p['name']} holds different addresses ({numbers}): its courier CSV entry goes to "
+            warnings.append(f"Different addresses in {p['name']} ({numbers}): its courier CSV entry goes to "
                             f"#{p['goes_to']}'s, {one_line(p['destination'])}.")
     return warnings
 
@@ -638,9 +638,9 @@ def bulk_entries(consignments):
     """The courier CSV's bulk-pack rows: one per pallet that has an address (mark_pallets' 'goes_to'), as (consignments,
     cartons) shaped like build_consignments', so the CSV writers, the recipe and the address book take them as they
     are. Each goes to its 'goes_to' consignment's address with its service, under that consignment's number (that
-    consignment is on the pallet, so it has no rows of its own). Its Item Reference ('PALLET 1 - Rebel Miranda') is
-    replaced by the Generate's own ('PALLET1QWXK Rebel Miranda', bulk_item_references), which Stitch Labels knows as a
-    bulk pack's: never stitched onto a packing label."""
+    consignment is in the bulk pack, so it has no rows of its own). Its Item Reference ('BULK PACK 1 - Rebel Miranda',
+    Courier Import's) is replaced in the labels' CSVs by the Generate's own ('BULKPACK1QWXK Rebel Miranda',
+    bulk_item_references), which Stitch Labels knows as a bulk pack's: never stitched onto a packing label."""
     by_number = {c['number']: c for c in consignments}
     out_c, out_x = [], []
     for p in pallet_summary(consignments):
@@ -650,7 +650,7 @@ def bulk_entries(consignments):
         d = home['destination']
         carton = {
             'pack_key': f"pallet:{p['token']}", 'source_id': home['cartons'][0]['source_id'] if home['cartons'] else home['id'],
-            'store': d['receiver'], 'packing_spec': p['spec'] or 'Pallet', 'label_no': None, 'label_total': None,
+            'store': d['receiver'], 'packing_spec': p['spec'] or 'Bulk pack', 'label_no': None, 'label_total': None,
             'item_reference': f"{p['name']} - {d['receiver']}", 'install': False, 'excel_rows': p['rows'],
             'job_numbers': [], 'barcodes': [], 'size_cm': p['size_cm'], 'weight_kg': p['weight_kg'],
             'weight_default': p['weight_default'], 'item_type': p['item_type'], 'spec_kind': p['spec_kind'],
@@ -666,9 +666,9 @@ def bulk_entries(consignments):
 
 
 def bulk_item_references(bulk_cartons, taken=()):
-    """[(Item Reference, code)] of the bulk-pack rows: 'PALLET1QWXK Rebel Miranda', the pallet's name, a random code of
-    this Generate (none of the packs' codes: taken) and the receiver. Stitch Labels finds 'PALLET1QWXK' on a courier
-    label and sets it aside (label_stitcher.find_bulk_code): it goes on the pallet, not on a packing label."""
+    """[(Item Reference, code)] of the bulk-pack rows: 'BULKPACK1QWXK Rebel Miranda', the bulk pack's name, a random code
+    of this Generate (none of the packs' codes: taken) and the receiver. Stitch Labels finds 'BULKPACK1QWXK' on a
+    courier label and sets it aside (label_stitcher.find_bulk_code): it goes on the bulk pack, not on a packing label."""
     # The letters of each code already used ('03T1P2QWXK' -> 'QWXK'), so a pallet never shares one with a pack
     taken = {m.group(0) for t in taken for m in [re.search(r'[A-Z]{4,}$', str(t).upper())] if m}
     codes = [c for c in unique_codes(len(bulk_cartons) + len(taken) + 8) if c not in taken][:len(bulk_cartons)]
@@ -1019,7 +1019,7 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
         if first and (len(cells) > 1 or any(not x.get('bulk') for x in c['cartons'])):
             rows = ", ".join(str(r) for x in c['cartons'] for r in (x.get('excel_rows') or [])[:1])
             warnings.append(f"#{c['number']} {c['destination']['receiver']}: its packs (rows {rows}) aren't all in one "
-                            f"Bulk packs cell; all of them go on the bulk pack of {first['cells']}.")
+                            f"Bulk packs cell; all of them go in the bulk pack of {first['cells']}.")
     pallet_warnings = mark_pallets(cons, cartons, edits, resolve_spec, weights, pallet_specs)
     if skipped:
         warnings.append(f"No store / receiver name and no address, left out of the courier CSV: {'; '.join(skipped)}")
@@ -1364,7 +1364,7 @@ def write_label_map(path, cartons, consignments, reference, pdf_name, csv_name, 
             'excel_rows': x['excel_rows'], 'job_numbers': x['job_numbers'],
             # Collected rather than sent ('KYLE TO COLLECT'): no courier label by design, not a missing address
             'reason': (f"collected: {x['collect']}" if x.get('collect') else
-                       f"on {x['pallet']['name'].lower()}: its courier label goes on the bulk pack" if x.get('pallet')
+                       f"in {x['pallet']['name'].lower()}: its courier label goes on the bulk pack" if x.get('pallet')
                        else 'no complete delivery address'),
             'collect': x.get('collect', ''),
             'pallet': (x.get('pallet') or {}).get('name', ''),

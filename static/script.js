@@ -1327,7 +1327,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // Bulk packs cell of the file (data-bulk, its token) is on that pallet until its edit says otherwise: false takes
     // it off (courier_export.pallet_token)
     const fileToken = new Map(rows.map((r) => [r.dataset.id, r.dataset.bulk || '']));
-    attachPallets({
+    const bulkPacks = {
         token: (id) => (edits[id] && 'pallet' in edits[id] ? edits[id].pallet || null : fileToken.get(id) || null),
         home: (id) => fileToken.get(id) || null,
         set(id, token) {
@@ -1337,18 +1337,61 @@ document.addEventListener('DOMContentLoaded', function () {
             else if (edits[id]) delete edits[id].pallet;
             tidy(id);
         },
+    };
+    attachPallets(bulkPacks);
+
+    // A bulk pack's card (above the table) holds its consignments' rows. Split takes the ticked ones out of it and makes
+    // the preview again, so they're rows of their own in the table; ▸ drops a consignment's packs down; the card's
+    // Service is its courier CSV entry's: the service of the consignment whose address it takes (its row's select,
+    // hidden in the card)
+    document.querySelectorAll('.pl-bulk-card').forEach((card) => {
+        const split = card.querySelector('.pl-bulk-split');
+        const checks = [...card.querySelectorAll('.pl-bulk-check')];
+        const ticked = () => checks.filter((c) => c.checked);
+        const sync = () => {
+            const n = ticked().length;
+            split.disabled = !n;
+            split.textContent = n ? `Split ${n} out` : 'Split';
+        };
+        checks.forEach((c) => c.addEventListener('change', sync));
+        split.addEventListener('click', () => {
+            const out = ticked();
+            if (!out.length) return;
+            out.forEach((c) => bulkPacks.set(c.closest('.pl-con-row').dataset.id, null));
+            const refresh = document.querySelector('[name="preview"]');
+            if (refresh) refresh.click();  // Update Previews: they come back as rows of their own
+        });
+        card.querySelectorAll('.pl-bulk-toggle').forEach((b) => b.addEventListener('click', () => {
+            const row = b.closest('.pl-con-row');
+            const open = !row.classList.contains('pl-bulk-open');
+            row.classList.toggle('pl-bulk-open', open);
+            b.setAttribute('aria-expanded', String(open));
+            b.textContent = open ? '▾' : '▸';
+            b.title = open ? 'Hide its packs' : 'Show its packs';
+        }));
+        const service = card.querySelector('.pl-bulk-service');
+        if (service) service.addEventListener('change', () => {
+            const row = rows.find((r) => r.dataset.id === service.dataset.row);
+            const select = row && row.querySelector('.pl-service-input');
+            if (!select) return;
+            select.value = service.value;
+            select.dispatchEvent(new Event('change'));
+        });
     });
+    // The table's own rows: a bulk pack's are in its card, outside the filters and "Apply to shown"
+    const tableRows = rows.filter((r) => !r.closest('.pl-bulk-table'));
 
     // Main service code: the default for rows left blank, and "Apply to shown" copies it into the visible rows
     // Each row's first option ("Same as main (CODE)") follows the main dropdown
     mainService.addEventListener('change', () => {
         const label = mainService.value ? `Same as main (${mainService.value})` : 'Same as main';
         rows.forEach((row) => { row.querySelector('.pl-service-input').options[0].textContent = label; });
+        document.querySelectorAll('.pl-bulk-service').forEach((s) => { s.options[0].textContent = label; });
     });
     applyBtn.addEventListener('click', () => {
         const value = mainService.value;
         if (!value) { mainService.focus(); return; }
-        rows.filter((row) => !row.hidden).forEach((row) => {
+        tableRows.filter((row) => !row.hidden).forEach((row) => {
             row.querySelector('.pl-service-input').value = value;
             editOf(row.dataset.id).service_code = value;
         });
@@ -1435,18 +1478,18 @@ document.addEventListener('DOMContentLoaded', function () {
                        match: (row) => !row.classList.contains('pl-collected') && Number(row.dataset.packages) === 1 }]);
     }
     const filters = [...document.querySelectorAll('.pl-xf')].map((box) => plExcelFilter(box, {
-        values: () => rows.map((r) => filterValue(box.dataset.filter, r)),
+        values: () => tableRows.map((r) => filterValue(box.dataset.filter, r)),
         label: box.dataset.filter === 'packages' ? (v) => PACKAGES[v] || v : null,
         order: box.dataset.filter === 'packages' ? Object.keys(PACKAGES) : null,
         areas: areasOf(box),
-        rows: () => rows,
+        rows: () => tableRows,
         onChange: () => applyFilters(),
     }));
 
     function applyFilters() {
         const text = textFilter.value.trim().toLowerCase();
         let shown = 0;
-        rows.forEach((row) => {
+        tableRows.forEach((row) => {
             const visible = filters.every((f) => f.accepts(filterValue(f.key, row), row)) &&
                             (!text || searchText(row).includes(text));
             row.hidden = !visible;
@@ -1454,10 +1497,11 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         // A group's heading goes with its rows
         document.querySelectorAll('.pl-group-row').forEach((g) => {
-            g.hidden = rows.filter((r) => r.dataset.group === g.dataset.group).every((r) => r.hidden);
+            g.hidden = tableRows.filter((r) => r.dataset.group === g.dataset.group).every((r) => r.hidden);
         });
-        countLabel.textContent = shown === rows.length ? `${rows.length} consignments` : `Showing ${shown} of ${rows.length}`;
-        applyBtn.textContent = shown === rows.length ? 'Apply to all' : `Apply to ${shown} shown`;
+        const all = tableRows.length;
+        countLabel.textContent = shown === all ? `${all} consignments` : `Showing ${shown} of ${all}`;
+        applyBtn.textContent = shown === all ? 'Apply to all' : `Apply to ${shown} shown`;
     }
     // One receiver's consignments at different addresses, under a heading. Merge into one happens on the page at
     // once: the address picked goes on every one of them (as an edit, like ✏️), their items move into the kept row and
@@ -3599,7 +3643,7 @@ document.addEventListener('DOMContentLoaded', function () {
     let infoOpen = false;
 
     function goTo(row) {
-        showTable(true);
+        if (!row.closest('.pl-bulk-table')) showTable(true);  // a bulk pack's are in its card, above the table
         if (row.hidden) {  // hidden by a filter or the search: show everything again
             const text = document.getElementById('courier-text-filter');
             if (text) text.value = '';
@@ -3819,8 +3863,9 @@ document.addEventListener('DOMContentLoaded', function () {
     let timer = null;
     const soon = () => { clearTimeout(timer); timer = setTimeout(refresh, 60); };
     // Every change to a row (a fix, Keep as is, a Save, an option used) updates the list
-    new MutationObserver(soon).observe(document.querySelector('.pl-courier-table tbody'),
-        { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'data-ref-level', 'data-ref-soft', 'data-missing'] });
+    const watch = new MutationObserver(soon);
+    document.querySelectorAll('#pl-con-table tbody, .pl-bulk-table tbody').forEach((body) => watch.observe(body,
+        { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'data-ref-level', 'data-ref-soft', 'data-missing'] }));
     refresh();
 });
 
@@ -4750,7 +4795,7 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 
 // =========================================
-// 32. PALLETS (packing labels preview): any consignments on one pallet
+// 32. BULK PACKS (packing labels preview): any consignments in one bulk pack (a pallet or a bigger box)
 // =========================================
 // Every row has a Pallet switch. On, a picker beside it says which pallet it's on: another pallet moves it there, New
 // pallet starts one. The rows on one pallet share a token in their edits ('pallet': the id of the row that started it;
@@ -4775,6 +4820,7 @@ function attachPallets({ token, set, home = () => null }) {
     const stale = document.getElementById('pl-bulk-stale');
     let painted = null;  // the pallets as Update Previews made them: the Bulk packs cards show those
     const setRows = (bar) => rows.filter((r) => r.dataset.palletSet === bar.dataset.set);
+    const inCard = (row) => !!row.closest('.pl-bulk-table');  // a bulk pack's row, in its card: Split is there
     let fresh = 0;
     const newToken = (row) => `${row.dataset.id}#${Date.now().toString(36)}${(fresh += 1)}`;
     bars.forEach((bar) => {
@@ -4792,7 +4838,7 @@ function attachPallets({ token, set, home = () => null }) {
         return [...byToken.entries()]
             .sort((a, b) => Math.min(...a[1].map(number)) - Math.min(...b[1].map(number)))
             .map(([t, list], i) => ({
-                token: t, n: i + 1, name: `PALLET ${i + 1}`, rows: list,
+                token: t, n: i + 1, name: `BULK PACK ${i + 1}`, rows: list,
                 colour: palette.length ? palette[i % palette.length] : null,
                 mixed: new Set(list.map((r) => r.dataset.place)).size > 1,
             }));
@@ -4815,8 +4861,8 @@ function attachPallets({ token, set, home = () => null }) {
             const sw = row.querySelector('.pl-pallet-switch');
             sw.setAttribute('aria-pressed', String(!!p));
             sw.disabled = collected(row);
-            sw.title = collected(row) ? 'Collected from the warehouse: not on a pallet'
-                : p ? `On ${p.name}: click to send this consignment on its own` : 'Put this consignment on a pallet';
+            sw.title = collected(row) ? 'Collected from the warehouse: not in a bulk pack'
+                : p ? `In ${p.name}: click to send this consignment on its own` : 'Put this consignment in a bulk pack';
             const tag = row.querySelector('.pl-tag-pallet');
             tag.hidden = !p;
             tag.textContent = p ? p.name : '';
@@ -4832,7 +4878,7 @@ function attachPallets({ token, set, home = () => null }) {
                     const o = new Option(`${q.name} (${first}${others ? ` +${others}` : ''})`, q.token, false, q === p);
                     pick.add(o);
                 });
-                pick.add(new Option('New pallet', '__new'));
+                pick.add(new Option('New bulk pack', '__new'));
             }
         });
         bars.forEach((bar) => {
@@ -4840,16 +4886,20 @@ function attachPallets({ token, set, home = () => null }) {
             const onIt = list.filter((r) => of.has(r));
             const names = [...new Set(onIt.map((r) => of.get(r)))];
             const one = names.length === 1 ? names[0] : null;
+            // The rows under the banner (a bulk pack's own are in its card above): the ones still in none
+            const loose = list.filter((r) => !inCard(r) && !of.has(r) && !collected(r));
             bar.classList.toggle('pl-pallet-on', !!names.length);
             paintOn(bar, one && one.colour);
             bar.querySelector('.pl-pallet-name').textContent = names.length ? names.map((p) => p.name).join(' + ') : bar.dataset.title;
             bar.querySelector('.pl-pallet-count').textContent = names.length
-                ? `· ${packs(onIt)} pack${packs(onIt) === 1 ? '' : 's'} · ${onIt.length} of ${list.length} people on a pallet` : bar.dataset.count;
+                ? `· ${packs(onIt)} pack${packs(onIt) === 1 ? '' : 's'} · ${onIt.length} of ${list.length} people in a bulk pack` : bar.dataset.count;
             bar.querySelector('.pl-pallet-ask').hidden = !!names.length;
-            bar.querySelector('.pl-pallet-note').hidden = !names.length;
+            bar.querySelector('.pl-pallet-join').hidden = !(names.length && loose.length);
+            bar.querySelector('.pl-pallet-join-name').textContent = names.map((p) => p.name).join(' + ');
+            bar.querySelector('.pl-pallet-note').hidden = !names.length || !!loose.length;
             bar.querySelector('.pl-pallet-note-name').textContent = names.map((p) => p.name).join(' + ');
             bar.querySelector('.pl-pallet-group').hidden = !!one && list.every((r) => of.get(r) === one || collected(r));
-            bar.querySelector('.pl-pallet-ungroup').hidden = !names.length;
+            bar.querySelector('.pl-pallet-ungroup').hidden = !list.some((r) => !inCard(r) && of.has(r));
         });
     }
 
@@ -4869,7 +4919,7 @@ function attachPallets({ token, set, home = () => null }) {
             set(row.dataset.id, e.target.value === '__new' ? newToken(row) : e.target.value);
             paint();
         });
-        // Ticking Collect from warehouse takes a consignment off its pallet (collection wins)
+        // Ticking Collect from warehouse takes a consignment out of its bulk pack (collection wins)
         const box = row.querySelector('.pl-collect-check');
         if (box) box.addEventListener('change', paint);
     });
@@ -4882,7 +4932,7 @@ function attachPallets({ token, set, home = () => null }) {
             paint();
         });
         bar.querySelector('.pl-pallet-ungroup').addEventListener('click', () => {
-            setRows(bar).forEach((r) => set(r.dataset.id, null));
+            setRows(bar).filter((r) => !inCard(r)).forEach((r) => set(r.dataset.id, null));
             paint();
         });
     });

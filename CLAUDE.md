@@ -37,10 +37,12 @@ Code is grouped by feature under `engine/`; `app.py` (routes) stays at the top a
   (official G-NAF / LINZ data), `nz_regions.py` (NZ regions -> the courier portal's codes, AUCK …; Update in bulk
   learns new ones into `data/nz_region_codes.json`), `collectors.py` (who collects from the warehouse and their courier-region colour; Kyle's
   red on yellow, Gessie blue, 'client' green are standard; script.js section 30 copies its rules, change both together).
-- `engine/packing_labels/label_stitcher.py` puts courier labels on packing labels by the code in their Item Ref; a pallet's
-  (`PALLET1QWXK`, a bulk pack's own CSV entry) is set aside 4-up, never stitched.
-- Pallets / bulk packs: a file's Bulk packs column (merged cell = one pallet, holding its spec) -> `courier_export.mark_pallets`
-  (preview switches win), one CSV entry each (`bulk_entries`); their packs' labels count packs ('2 x' is one, no watermark).
+- `engine/packing_labels/label_stitcher.py` puts courier labels on packing labels by the code in their Item Ref; a bulk
+  pack's (`BULKPACK1QWXK`, its own CSV entry) is set aside 4-up, never stitched.
+- Bulk packs (a pallet or a bigger box; the code still says `pallet`): a file's Bulk packs column (merged cell = one bulk
+  pack, holding its spec) -> `courier_export.mark_pallets` (preview switches win), one CSV entry each (`bulk_entries`);
+  their packs' labels say BULK PACK 1 and count packs ('2 x' is one, no watermark). In the preview a bulk pack's rows
+  are in its card (`con_row(c, in_bulk)` macro), not in the table. Users see "bulk pack", never "pallet".
 - `engine/acr_labels/acr_labels.py` ACR labels (Generate Labels' second group, `/acr-labels`): Zebra 4.09 x 5.71" labels
   from a horizontal file whose column A names the rows; an ACR code merged across columns is one label of them all.
 - `engine/cut_stack/impose.py` Cut & Stack (`/cut-stack`): a PDF imposed N to a sheet in cut-and-stack order, a guide

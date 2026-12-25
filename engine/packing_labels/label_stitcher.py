@@ -110,9 +110,9 @@ def find_code(text, known):
 
 
 def find_bulk_code(text, known):
-    """The bulk-pack code on a courier label ('PALLET1QWXK', courier_export.bulk_item_references), if it's one of this
+    """The bulk-pack code on a courier label ('BULKPACK1QWXK', courier_export.bulk_item_references), if it's one of this
     project's (known), else None. Looked for in the Item Ref first, then anywhere on the label, spaces taken out (a
-    portal that runs the receiver on, 'PALLET1QWXKREBEL', or breaks the line, still has it)."""
+    portal that runs the receiver on, 'BULKPACK1QWXKREBEL', or breaks the line, still has it)."""
     known = sorted({str(k).upper() for k in known if k}, key=len, reverse=True)
     if not known:
         return None
@@ -245,7 +245,7 @@ def packing_slots(label_map):
             out.append({'slot': slot_name(pk['item_reference'], box, boxes), 'item_reference': pk['item_reference'],
                         'box': box, 'boxes': boxes, 'page': pages[box - 1] if box - 1 < len(pages) else None,
                         'pack': {**pk, 'store': store}, 'not_in_csv': left_out,
-                        # Collected ('KYLE TO COLLECT') or on a pallet ('PALLET 1'): no courier label by design
+                        # Collected ('KYLE TO COLLECT') or in a bulk pack ('BULK PACK 1'): no courier label by design
                         'collect': (pk.get('collect') or pk.get('pallet') or '') if left_out else ''})
     out.sort(key=lambda sl: (sl['page'] or 10 ** 9))
     return out
@@ -689,7 +689,7 @@ def plan_stitch(project_dir, label_map, courier_pdfs, manual=None, layers=None, 
     can be made straight away). new_slots: the packing labels the last stitch's labels went on."""
     packing_path = _packing_pdf(project_dir, label_map)
     by_code, by_ref = label_targets(label_map)
-    # Bulk packs (pallets): one courier CSV entry each, whose courier label goes on the pallet. Set aside, never stitched
+    # Bulk packs: one courier CSV entry each, whose courier label goes on the bulk pack. Set aside, never stitched
     bulk_of = {b['open360_code'].upper(): b for b in label_map.get('bulk_packs') or [] if b.get('open360_code')}
     if not by_code and not by_ref:
         raise StitchError("This project's label map lists no packing labels.")
@@ -738,7 +738,7 @@ def plan_stitch(project_dir, label_map, courier_pdfs, manual=None, layers=None, 
                 method = 'item reference' if pack else None
             bulk = find_bulk_code(text, bulk_of) if pack is None and bulk_of else None
             if bulk:
-                log.info("    %s p%d: %s's courier label (bulk pack) - goes on the pallet, not stitched", name, i + 1,
+                log.info("    %s p%d: %s's courier label - goes on the bulk pack, not stitched", name, i + 1,
                          bulk_of[bulk]['name'])
             pages.append({'file': name, 'page': i + 1, 'key': key, 'text': text, 'code': code,
                           'bulk': bulk_of[bulk]['name'] if bulk else None,
@@ -822,7 +822,7 @@ def plan_stitch(project_dir, label_map, courier_pdfs, manual=None, layers=None, 
     without_label = [s + (" (not in the courier CSV)" if s in left_out else '') for s in missing]
     undecided = [r for r in rebooked if r['choice'] not in ('new', 'keep')]
     complete = not unmatched and not undecided and all(s in left_out for s in missing)
-    # The bulk packs' courier labels: printed 4-up after the packing labels, to go on their pallets
+    # The bulk packs' courier labels: printed 4-up after the packing labels, to go on their bulk packs
     bulk = [{'file': p['file'], 'page': p['page'], 'key': p['key'], 'name': p['bulk'], 'text': p['text'],
              'spec': next((b.get('packing_spec', '') for b in bulk_of.values() if b['name'] == p['bulk']), '')}
             for p in pages if p['bulk']]
@@ -923,7 +923,7 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
     """Draws the Complete Labels PDF for a plan (plan_stitch), in this order:
       1. the job report (stitching results, then what Generate found), replacing Generate's report page
       2. every packing label in the packing labels' own order, with its courier label where one was found
-      3. the bulk packs' courier labels (a pallet's own courier CSV entry): never stitched, 4-up to go on the pallets
+      3. the bulk packs' courier labels (a bulk pack's own courier CSV entry): never stitched, 4-up to go on them
       4. courier labels that matched no packing label (no Item Ref / Item Reference, or a code of another job),
          4-up in cut-and-stack order (four_up_order), if add_unmatched
     Each courier label is rendered at 600 dpi only here. logos: {pack item reference: (service code, PNG path or
@@ -991,10 +991,10 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
             entry['four_up'] = f"page {at(page_idx)}, {quadrant}"
         groups = [
             f"{_pages([at(n) for n in range(len(order))])}: the packing labels in their own order - {len(placed)} with their "
-            f"courier label, {len(plan['missing'])} without" + (f", {len(collected)} collected or on a pallet" if collected else '')
+            f"courier label, {len(plan['missing'])} without" + (f", {len(collected)} collected or in a bulk pack" if collected else '')
             if order else '',
             (f"{_pages([at(p) for p in bulk_pages])}: the bulk packs' courier labels, 4-up ({len(bulk_labels)}) - not "
-             f"stitched: stick each on its pallet") if bulk_labels else '',
+             f"stitched: stick each on its bulk pack") if bulk_labels else '',
             (f"{_pages([at(p) for p in four_up_pages])}: courier labels that matched no packing label, 4-up "
              f"({len(leftovers)}) - cut the stack into quarters, then stack top-left, top-right, bottom-left, bottom-right "
              f"to have them in file order" if add_unmatched else
@@ -1023,7 +1023,7 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
             {'title': "Same courier label more than its pack has boxes - the first ones were used", 'level': 'warn',
              'items': [f"{d['file']} p{d['page']}: {d['item_reference']} (used {d['first']})" for d in duplicates
                        if not d.get('kept_earlier')]},
-            {'title': "Bulk packs - one courier label each, not stitched: stick it on the pallet", 'level': 'info',
+            {'title': "Bulk packs - one courier label each, not stitched: stick it on the bulk pack", 'level': 'info',
              'items': [f"{b['name']}" + (f" ({b['spec']})" if b.get('spec') else '') + f": {b['file']} p{b['page']}"
                        + (f" - {b['four_up']}" if b.get('four_up') else '') for b, _ in bulk_labels]},
             {'title': "Bulk packs without a courier label - book them from the courier CSV", 'level': 'warn',

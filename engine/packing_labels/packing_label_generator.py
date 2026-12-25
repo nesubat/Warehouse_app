@@ -1457,10 +1457,10 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
     (sent=False) says so in the courier label region; one collected instead ('collect': 'KYLE TO COLLECT',
     collectors.label_text) gets that note and 'PACK 2 OF 3' there, counted over its store's boxes only, in the
     collector's colours ('collect_colour': {'fill', 'ink'} hex; red on yellow when not given).
-    One on a pallet, a bulk pack ('pallet': {'name': 'PALLET 1', 'x', 'n', 'receiver', 'contact', 'colour'},
-    courier_export.mark_pallets) gets 'PALLET 1', 'PACK 3 OF 6' and who the pack is for there instead, in the pallet's
-    colour (not the address: the bulk pack's own courier label goes on the pallet). Packs are counted, not boxes: a
-    '2 x' pack on a pallet is one pack, with one set of pages and no BOX watermark (no courier label of its own).
+    One in a bulk pack ('pallet': {'name': 'BULK PACK 1', 'x', 'n', 'receiver', 'contact', 'colour'},
+    courier_export.mark_pallets) gets 'BULK PACK 1', 'PACK 3 OF 6' and who the pack is for there instead, in the bulk
+    pack's colour (not the address: the bulk pack's own courier label goes on it). Packs are counted, not boxes: a
+    '2 x' pack in a bulk pack is one pack, with one set of pages and no BOX watermark (no courier label of its own).
     A pack missing from addresses shows its Excel address.
     report: the job report (draw_report_pages) put in front as page 1; the page numbers returned count it.
     A Packing Spec with a box count in front ('2 x OB170170170', packing_specs.split_count) gets one full set of
@@ -1595,10 +1595,10 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                         # Collected, not sent ('Kyle collect from warehouse'): who collects, the store the packs are
                         # for and which of its packs this is, where the courier label would go, filled with that
                         # person's colour (collectors.py: Kyle red on yellow, everyone else their own, same every job).
-                        # On a pallet (a bulk pack) instead: 'PALLET 1', which of the pallet's packs this is ('PACK 3 OF
-                        # 5': packs are counted, a '2 x' pack is one) and who it's for (receiver, Attn), in the pallet's
-                        # colour (white on a strong fill, never a collector's), so packers put the packs together
-                        # whenever they were packed
+                        # In a bulk pack instead: 'BULK PACK 1', which of its packs this is ('PACK 3 OF 5': packs are
+                        # counted, a '2 x' pack is one) and who it's for (receiver, Attn), in the bulk pack's colour
+                        # (white on a strong fill, never a collector's), so packers put the packs together whenever
+                        # they were packed
                         from engine.addresses.collectors import KYLE_COLOUR, as_rgb
                         colour = (pallet or {}).get('colour') or info.get('collect_colour') or KYLE_COLOUR
                         panel = fitz.Rect(zone_a_rect.x0 + 8, zone_a_rect.y0 + 8, zone_a_rect.x1 - 8, zone_a_rect.y1 - 8)
@@ -1616,10 +1616,16 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                                 size -= 1
                             return [(line, size) for line in _wrap(text, "hebo", size, room)[:most_lines]]
 
+                        def one_line(text, size, least):
+                            # The whole line at the biggest size that fits ('BULK PACK 12' on one line, never cut)
+                            while size > least and fitz.get_text_length(text, fontname="hebo", fontsize=size) > room:
+                                size -= 1
+                            return [(text, size)]
+
                         if pallet:
                             who = " ".join(str(pallet.get('receiver') or store or '').split())
                             attn = " ".join(str(pallet.get('contact') or '').split())
-                            blocks = [fitted(_latin(pallet['name']), 40, 16, 1),
+                            blocks = [one_line(_latin(pallet['name']), 40, 12),
                                       # This pack's number on the pallet: a '2 x' pack counts once
                                       fitted(f"PACK {pallet['x']} OF {pallet['n']}", 26, 12, 1),
                                       fitted(_latin(who), 18, 10, 2),

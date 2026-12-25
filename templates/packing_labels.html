@@ -88,6 +88,135 @@
 {% macro missing_parts(d) %}{% set au = not d.country or d.country|upper == 'AU' %}{% for f in (['suburb', 'state', 'postcode'] if au else ['suburb', 'postcode']) %}{% if not d[f] and (d.line1 or d.line2 or d.postcode or d.suburb) %}{{ f }},{% endif %}{% endfor %}{% endmacro %}
 {# The address as the courier gets it, part by part, always with its country code (AU when none is given) #}
 {% macro address_parts(d) %}{% set missing = missing_parts(d).split(',') %}{% set parts = [] %}{% for f in ['line1', 'line2', 'suburb', 'state', 'postcode'] %}{% if d[f] or f in missing %}{% set _ = parts.append(f) %}{% endif %}{% endfor %}{% set _ = parts.append('country') %}{% for f in parts %}{% if f == 'country' %}<span class="pl-af" data-f="country">{{ (d.country or 'AU')|upper }}</span>{% elif d[f] %}<span class="pl-af" data-f="{{ f }}">{{ d[f] }}</span>{% else %}<span class="pl-af pl-af-missing" data-f="{{ f }}" title="Missing: the courier needs the {{ f }}">no {{ f }}</span>{% endif %}{{ ', ' if not loop.last }}{% endfor %}{% endmacro %}
+
+{# One consignment's row of the preview: in the table, or (in_bulk) in its bulk pack's card, where it's compact: a tick
+   box for Split, ▸ to drop its packs down, no weight boxes (a pack in a bulk pack has no CSV row of its own) #}
+{% macro con_row(c, in_bulk=False) %}{% set d = c.destination %}{% set ps = c.pallet_set %}{% set col = c.collection %}
+                        <tr class="pl-con-row{% if c.book == 'unverified' %} pl-needs-check{% elif c.book == 'missing' and not col.on %} pl-no-address{% endif %}{% if c.group %} pl-in-group{% endif %}{% if col.on %} pl-collected{% endif %}{% if in_bulk %} pl-bulk-member{% endif %}" data-id="{{ c.id }}"{% if ps %} data-pallet-set="{{ ps.id }}"{% endif %} data-number="{{ c.number }}" data-packs="{{ c.cartons|length }}"{% if c.file_pallet %} data-bulk="{{ c.file_pallet.token }}"{% endif %} data-place="{{ ps.id if ps else (c.address or c.id) }}" data-name="{{ d.receiver }}"{% if c.group %} data-group="{{ c.group.id }}"{% endif %} data-country="{{ (d.country or 'AU')|upper }}" data-state="{{ d.state }}" data-postcode="{{ d.postcode }}" data-packages="{{ c.packages }}" data-blank="{{ 1 if c.no_address else '' }}" data-original="{{ c.original_json }}" data-missing="{{ '' if col.on else missing_parts(d).strip(',') }}" data-ref="{{ (c.ref or {})|tojson|forceescape }}"{% if c.ref_held %} data-ref-held="{{ c.ref_held|tojson|forceescape }}"{% endif %}>
+                            <td class="pl-courier-num">
+                                {% if in_bulk %}<span class="pl-bulk-pickers"><input type="checkbox" class="pl-bulk-check" aria-label="Tick consignment {{ c.number }}, {{ d.receiver }}, to split it out of the bulk pack" title="Tick, then Split to take it out of the bulk pack"><button type="button" class="pl-bulk-toggle" aria-expanded="false" aria-label="Show the packs of consignment {{ c.number }}" title="Show its packs">▸</button></span>{% endif %}
+                                <button type="button" class="pl-edit-btn" title="Edit address" aria-label="Edit address of consignment {{ c.number }}">✏️</button>{{ c.number }}
+                                {% if c.sno %}<span class="pl-sno" title="S.No in the distribution file (the start of its labels' serial)">S.No {{ c.sno }}</span>{% endif %}
+                            </td>
+                            <td class="pl-who-cell">
+                                <div class="pl-fold"><div class="pl-fold-inner">
+                                <span class="pl-show-receiver">{{ d.receiver }}</span>
+                                {# 📍 Map: Google Maps searched for this receiver and address in a new tab (script.js keeps it
+                                   up to date after an edit: mapsUrl) #}
+                                <a class="pl-map" href="https://www.google.com/maps/search/?api=1&amp;query={{ [d.receiver, d.line1, d.line2, d.suburb, d.state, d.postcode, {'AU': 'Australia', 'NZ': 'New Zealand'}.get((d.country or 'AU')|upper, d.country)]|select|join(', ')|urlencode }}"
+                                   target="_blank" rel="noopener noreferrer" title="Search Google Maps for this receiver and address (opens a new tab)">📍 Map</a>
+                                <div class="issue-detail pl-show-contact">{% if d.contact %}Attn {{ d.contact }}{% endif %}</div>
+                                {# Authority to leave, on or off in one click (script.js section 11); the ✏️ editor's tick box shows the same #}
+                                {% set atl = d.authority_to_leave %}
+                                <button type="button" class="pl-atl" aria-pressed="{{ 'true' if atl else 'false' }}"
+                                        aria-label="Authority to leave for consignment {{ c.number }}"
+                                        title="{{ 'Authority to leave: on. The courier may leave it without a signature. Click to turn it off.' if atl else 'Authority to leave: off. Someone signs for it. Click to let the courier leave it without a signature.' }}"><span class="pl-atl-switch" aria-hidden="true"></span><span class="pl-atl-text">ATL</span></button>
+                                {# In a bulk pack or not, any row (section 32): the colour says which. On: the picker says which bulk
+                                   pack (another one to move it there, or a new one) and the tag names it #}
+                                <button type="button" class="pl-pallet-switch" aria-pressed="false" aria-label="Bulk pack for consignment {{ c.number }}"
+                                        title="Put this consignment in a bulk pack"><span class="pl-pallet-knob" aria-hidden="true"></span><span>Bulk pack</span></button>
+                                <select class="pl-pallet-pick" aria-label="Which bulk pack consignment {{ c.number }} is in" hidden></select>
+                                <span class="pl-courier-tag pl-tag-pallet" hidden></span>
+                                <span class="pl-pallet-mixed issue-detail" hidden>⚠ Different addresses in this bulk pack: check where it goes.</span>
+                                <span class="pl-courier-tag pl-tag-edited"{% if not c.edited or c.edit_source in ('book', 'official') %} hidden{% endif %}>Edited</span>
+                                <span class="pl-courier-tag pl-tag-filled" title="{{ c.filled }}. Use ✏️ → Reset to Excel to undo."{% if c.edit_source != 'official' %} hidden{% endif %}>Postcode filled</span>
+                                <span class="pl-courier-tag pl-tag-book" title="Filled in from the address book. Use ✏️ → Reset to Excel to undo."{% if c.edit_source != 'book' %} hidden{% endif %}>Address book</span>
+                                {% if c.book == 'unverified' %}<span class="pl-courier-tag pl-tag-check" title="Not in the address book yet: it's saved there when you generate. Open ✏️ to compare with saved addresses.">New address</span>{% endif %}
+                                {% if c.no_address %}<span class="pl-courier-tag pl-tag-missing" title="No address in the file. Open ✏️ to pick a saved address or type one in."{% if col.on %} hidden{% endif %}>No address</span>{% endif %}
+                                {% if c.postcode_from %}<span class="pl-courier-tag pl-tag-book" title="Your verified addresses give {{ d.suburb }} this {{ 'state and postcode' if c.state_from else 'postcode' }}, so it was put in{% if c.postcode_from[0] and c.postcode_from[0] != c.postcode_from[1] %} (the file said {{ c.postcode_from[0] }}){% endif %}. Use ✏️ to change it.">{{ (c.state_from ~ ' ') if c.state_from }}{{ c.postcode_from[1] }} from verified</span>{% endif %}
+                                {% if c.book_note %}<div class="issue-detail pl-also-for">{{ c.book_note }}</div>{% endif %}
+                                </div></div>
+                                {# Collected from the warehouse instead of sent: ticked by itself only when the address says Kyle
+                                   collects; the rest by hand (a name the file gives is filled in). The name fills the label's courier region in that person's colour (script.js section 30) #}
+                                <div class="pl-collect{% if col.on %} pl-collect-on{% endif %}" data-auto="{{ 1 if col.auto else '' }}">
+                                    <label class="pl-collect-toggle" title="Not sent by courier: left out of the courier CSV; each label's courier region names who collects">
+                                        <input type="checkbox" class="pl-collect-check"{% if col.on %} checked{% endif %} aria-label="Collect consignment {{ c.number }} from the warehouse"> Collect from warehouse
+                                    </label>
+                                    <div class="pl-collect-who"{% if not col.on %} hidden{% endif %}>
+                                        <input type="text" class="pl-collect-name" list="pl-collector-names" maxlength="40" value="{{ col.name or col.suggested }}"
+                                               placeholder="Who collects?" autocomplete="off" aria-label="Who collects consignment {{ c.number }}">
+                                        <div class="pl-collect-region" aria-live="polite" title="The courier region of these labels"><span class="pl-collect-text"></span><span class="pl-collect-new" hidden>new colour</span></div>
+                                    </div>
+                                </div>
+                                {# ✏️: the receiver and Attn open into fields where they're shown #}
+                                <div class="pl-unfold" inert><div class="pl-fold-inner pl-edit-who">
+                                    {% for field, label in [('receiver', 'Receiver Name'), ('contact', 'Contact (Attn)')] %}
+                                    <div class="input-field">
+                                        <label for="edit-{{ c.number }}-{{ field }}">{{ label }}</label>
+                                        <input type="text" id="edit-{{ c.number }}-{{ field }}" data-field="{{ field }}" value="{{ d[field] }}">
+                                    </div>
+                                    {% endfor %}
+                                    <label class="pl-edit-atl" for="edit-{{ c.number }}-atl">
+                                        <input type="checkbox" id="edit-{{ c.number }}-atl" data-field="authority_to_leave"{% if d.authority_to_leave %} checked{% endif %}> Authority to leave
+                                    </label>
+                                </div></div>
+                            </td>
+                            <td class="pl-address-cell">
+                                <div class="pl-fold"><div class="pl-fold-inner">
+                                <div class="pl-show-address">{% if c.address %}{{ address_parts(d) }}{% else %}<span class="pl-no-address-text">No address — left out of the courier CSV</span>{% endif %}</div>
+                                {% if c.fill_note %}<div class="issue-detail pl-fill-note">Postcode not filled in: {{ c.fill_note }}.</div>{% endif %}
+                                </div></div>
+                                <div class="pl-unfold pl-editor" inert><div class="pl-fold-inner">
+                                    <div class="pl-edit-address">
+                                        {% for field, label in [('line1', 'Address Line 1'), ('line2', 'Address Line 2'), ('suburb', 'Suburb'), ('state', 'State'), ('postcode', 'Postcode'), ('country', 'Country')] %}
+                                        <div class="input-field pl-edit-{{ field }}">
+                                            <label for="edit-{{ c.number }}-{{ field }}">{{ label }}</label>
+                                            <input type="text" id="edit-{{ c.number }}-{{ field }}" data-field="{{ field }}" value="{{ d[field] }}"{% if field == 'country' %} list="pl-countries" placeholder="AU" title="AU, NZ or another country: decides whether the export details go in the OpenFreight CSV"{% endif %}>
+                                        </div>
+                                        {% endfor %}
+                                    </div>
+                                    {# Closest saved addresses: re-ranked live as any field is typed in #}
+                                    <div class="pl-closest" data-status="{{ c.book }}">
+                                        <div class="pl-closest-title"{% if not c.suggestions %} hidden{% endif %}>Closest saved addresses <span class="issue-detail">— most likely first, updated as you type. Click one to fill the fields.</span></div>
+                                        <ul class="pl-closest-list">
+                                            {% for s in c.suggestions %}
+                                            <li><button type="button" class="pl-closest-item" data-entry="{{ s.json }}">
+                                                <span class="pl-closest-why">{{ s.why }}</span>
+                                                <strong>{{ s.receiver }}{% if s.contact %} · Attn {{ s.contact }}{% endif %}</strong>
+                                                <span class="pl-closest-address">{{ s.address }}{% if s.verified_at %} · ✓ Verified{% endif %}</span>
+                                            </button></li>
+                                            {% endfor %}
+                                        </ul>
+                                        <p class="pl-closest-none"{% if c.suggestions or c.book not in ('unverified', 'missing') %} hidden{% endif %}>{% if c.book == 'missing' %}⚠ No saved address for this receiver in the address book. Type the address in above; it will be saved to the address book when you generate.{% else %}⚠ No similar address in the address book. Check this address against the job before generating — it will be saved to the address book as it is.{% endif %}</p>
+                                    </div>
+                                    <div class="issue-detail">From Excel: {{ c.source_text }}</div>
+                                    <div class="pl-edit-actions">
+                                        <button type="button" class="pl-btn-small pl-edit-save">Save</button>
+                                        <button type="button" class="pl-btn-small pl-btn-plain pl-edit-cancel">Cancel</button>
+                                        <button type="button" class="pl-btn-small pl-btn-plain pl-edit-reset">Reset to Excel</button>
+                                        <button type="button" class="pl-btn-small pl-btn-plain pl-edit-clear" title="Empty the address fields (receiver and contact stay)">Clear address</button>
+                                    </div>
+                                </div></div>
+                                {# Suggestions, best first: the address book's saved address (verified first), then what the saved
+                                   addresses say about the suburb (one field at a time), then the official data's verdict and fixes #}
+                                <div class="pl-book-opts" data-options="{{ (c.book_options or [])|tojson|forceescape }}"></div>
+                                <div class="pl-book-hints" data-hints="{{ (c.locality_hints or [])|tojson|forceescape }}"></div>
+                                <div class="pl-ref" aria-live="polite"></div>
+                                {% if in_bulk %}<div class="pl-bulk-summary">{{ c.cartons|length }} pack{{ '' if c.cartons|length == 1 else 's' }}: {% for x in c.cartons %}{{ x.packing_spec }}{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+                                <div class="pl-items-label">Items <span class="pl-items-count">{{ c.cartons|length }}</span></div>
+                                <div class="pl-items">{% for x in c.cartons %}
+                                <div class="pl-carton">{% if courier_mode %}<strong class="pl-carton-ref">{{ x.ref_code }}</strong> <span class="pl-carton-store">{{ x.store }}</span>{% else %}{{ x.label_name or x.item_reference }}{% endif %} <span class="issue-detail pl-carton-spec">{{ x.packing_spec }}</span>
+                                    <div class="issue-detail pl-carton-facts">
+                                        {% if x.size_cm %}{{ x.size_cm|join(' × ') }} cm{% else %}<span class="pl-no-size">no size</span>{% endif %}
+                                        · {{ x.item_type }}{% if in_bulk %} · {{ x.weight_kg }} kg{% endif %}
+                                    </div>
+                                    {% if not in_bulk %}<label class="pl-weight-field" title="From Packing Specs: {{ x.weight_default }} kg">Weight
+                                        <input type="text" inputmode="decimal" class="pl-weight-input{% if x.weight_kg != x.weight_default %} pl-weight-changed{% endif %}"
+                                               data-pack="{{ x.pack_key }}" data-default="{{ x.weight_default }}" value="{{ x.weight_kg }}"
+                                               aria-label="Weight in kg of {{ x.label_name or x.item_reference }}"> kg
+                                    </label>{% endif %}
+                                </div>{% endfor %}</div>
+                            </td>
+                            <td class="pl-service-cell">
+                                <select class="pl-service-input" id="service-{{ c.number }}" aria-label="Service code for consignment {{ c.number }}">
+                                    <option value="">Same as main{% if courier.fixed.service_code %} ({{ courier.fixed.service_code }}){% endif %}</option>
+                                    {% for o in courier.service_options %}
+                                    <option value="{{ o.code }}" title="{{ o.description }}"{% if o.code == c.service_code %} selected{% endif %}>{{ o.code }} · {{ o.description }}</option>
+                                    {% endfor %}
+                                </select>
+                            </td>
+                        </tr>
+{% endmacro %}
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -469,30 +598,42 @@
                         <div class="pl-issues-head"><strong>To check</strong> <span class="pl-issues-summary"></span></div>
                         <div class="pl-issues-list"></div>
                     </div>
-                    {# Bulk packs (pallets): each goes in the courier CSV as one entry of its own, its courier label stuck on the
-                       pallet (Stitch Labels sets it aside); the packs on it have none. From the file's Bulk packs column (a
-                       merged cell over the stores that go together) or the rows' Pallet switches (courier_export.mark_pallets,
-                       pallet_summary). The entry's weight and Packing Spec can be changed here (script.js section 13) #}
+                    {# Bulk packs (a pallet or a bigger box): each goes in the courier CSV as one entry of its own, its courier
+                       label stuck on the bulk pack (Stitch Labels sets it aside); the packs in it have none. From the file's Bulk
+                       packs column (a merged cell over the stores that go together) or the rows' Bulk pack switches
+                       (courier_export.mark_pallets, pallet_summary). Its consignments' rows are here, not in the table: tick and
+                       Split to take them out, ▸ for their packs. The entry's service, weight and Packing Spec are set here
+                       (script.js sections 11 and 13) #}
                     {% if courier.pallets %}
                     <div class="pl-bulk" id="pl-bulk">
-                        <div class="pl-bulk-head"><strong>Bulk packs</strong> <span class="issue-detail">— {{ courier.pallets|length }} pallet{{ '' if courier.pallets|length == 1 else 's' }}. Each is one entry in the courier CSV: its courier label goes on the pallet and isn't stitched. The packs on it get no courier label; their labels say the pallet and PACK 3 OF 6 in its colour.</span></div>
-                        <p class="pl-bulk-stale" id="pl-bulk-stale" hidden>Pallets or a Packing Spec changed: 🔄 Update Previews to see the courier CSV entries as they are now.</p>
+                        <div class="pl-bulk-head"><strong>Bulk packs</strong> <span class="issue-detail">— {{ courier.pallets|length }} bulk pack{{ '' if courier.pallets|length == 1 else 's' }} (a pallet or a bigger box). Each is one entry in the courier CSV: its courier label goes on the bulk pack and isn't stitched. The packs in it get no courier label; their labels say BULK PACK 1 and PACK 3 OF 6 in its colour. Tick consignments and Split to take them out; ▸ shows a consignment's packs.</span></div>
+                        <p class="pl-bulk-stale" id="pl-bulk-stale" hidden>Bulk packs or a Packing Spec changed: 🔄 Update Previews to see the courier CSV entries as they are now.</p>
                         {% for p in courier.pallets %}
                         <div class="pl-bulk-card" data-token="{{ p.token }}" style="--pallet-fill: {{ p.colour.fill }}; --pallet-ink: {{ p.colour.ink }};">
                             <div class="pl-bulk-title">
                                 <span class="pl-courier-tag pl-tag-pallet">{{ p.name }}</span>
                                 <strong>{{ p.packs }} pack{{ '' if p.packs == 1 else 's' }}</strong>
-                                <span class="issue-detail">· {{ p.numbers|length }} consignment{{ '' if p.numbers|length == 1 else 's' }} · {% if p.cells %}from the file's Bulk packs cell {{ p.cells }}{% else %}made here with the Pallet switches{% endif %}</span>
+                                <span class="issue-detail">· {{ p.numbers|length }} consignment{{ '' if p.numbers|length == 1 else 's' }} · {% if p.cells %}from the file's Bulk packs cell {{ p.cells }}{% else %}made here with the Bulk pack switches{% endif %}</span>
+                                <button type="button" class="pl-btn-small pl-bulk-split" disabled title="Take the ticked consignments out of {{ p.name }}: each is sent on its own again">Split</button>
                             </div>
                             <div class="pl-bulk-entry">
                                 <div class="pl-bulk-label">In the courier CSV</div>
                                 {% if p.destination %}
+                                {% set home = courier.consignments|selectattr('number', 'equalto', p.goes_to)|first %}
                                 <div><strong>{{ p.destination.receiver }}</strong>{% if p.destination.contact %} · Attn {{ p.destination.contact }}{% endif %} — {{ address_parts(p.destination) }}
-                                    <span class="issue-detail">(#{{ p.goes_to }}'s address and service{% if p.service_code_used %} {{ p.service_code_used }}{% endif %}: change them in its row)</span></div>
+                                    <span class="issue-detail">(#{{ p.goes_to }}'s address: ✏️ in its row below to change it)</span></div>
+                                <label class="pl-bulk-service-field">Service
+                                    <select class="pl-bulk-service" data-row="{{ home.id }}" aria-label="Service code of {{ p.name }}'s courier CSV entry">
+                                        <option value="">Same as main{% if courier.fixed.service_code %} ({{ courier.fixed.service_code }}){% endif %}</option>
+                                        {% for o in courier.service_options %}
+                                        <option value="{{ o.code }}" title="{{ o.description }}"{% if o.code == home.service_code %} selected{% endif %}>{{ o.code }} · {{ o.description }}</option>
+                                        {% endfor %}
+                                    </select>
+                                </label>
                                 {% else %}
-                                <div class="pl-no-address-text">No complete address on this pallet: give one of its consignments an address with ✏️. Until then it's left out of the courier CSV.</div>
+                                <div class="pl-no-address-text">No complete address in this bulk pack: give one of its consignments an address with ✏️ in its row below. Until then it's left out of the courier CSV.</div>
                                 {% endif %}
-                                {% if p.mixed %}<div class="pl-pallet-mixed">⚠ Different addresses on this pallet: its courier CSV entry goes to #{{ p.goes_to }}'s.</div>{% endif %}
+                                {% if p.mixed %}<div class="pl-pallet-mixed">⚠ Different addresses in this bulk pack: its courier CSV entry goes to #{{ p.goes_to }}'s.</div>{% endif %}
                                 <div class="pl-bulk-fields">
                                     <label class="pl-weight-field">Packing Spec
                                         <input type="text" class="pl-bulk-spec" data-token="{{ p.token }}" data-default="{{ p.spec if p.spec_from == 'file' else '' }}"
@@ -506,12 +647,9 @@
                                     </label>
                                 </div>
                             </div>
-                            <details class="pl-bulk-packs" open>
-                                <summary>The packs on it ({{ p.packs }})</summary>
-                                <ul>{% for m in p.members %}
-                                    <li>#{{ m.number }} <strong>{{ m.receiver }}</strong>{% if m.contact %} · Attn {{ m.contact }}{% endif %}: {% for x in m.packs %}{{ x.label }} <span class="issue-detail">{{ x.spec }}</span>{{ ', ' if not loop.last }}{% endfor %}</li>
-                                {% endfor %}</ul>
-                            </details>
+                            <table class="pl-courier-table pl-bulk-table" aria-label="The consignments in {{ p.name }}"><tbody>
+                            {% for c in courier.consignments|sort(attribute='number') if c.pallet and c.pallet.no == p.no %}{{ con_row(c, True) }}{% endfor %}
+                            </tbody></table>
                         </div>
                         {% endfor %}
                     </div>
@@ -527,7 +665,7 @@
                         {% set pallet_ns = namespace(seen=[]) %}
                         {% for c in courier.consignments %}
                         {% set d = c.destination %}
-                        {% if c.group and c.group.first %}
+                        {% if c.group and c.group.first and not c.pallet %}
                         <tr class="pl-group-row{% if not c.group.similar %} pl-group-differs{% endif %}" data-group="{{ c.group.id }}">
                             <td colspan="4">
                                 <div class="pl-group-head">
@@ -551,11 +689,12 @@
                         </tr>
                         {% endif %}
                         {# Several people at one address (each their own consignment): kept together under this banner, which
-                           suggests one pallet. Each row's Pallet switch puts it on or takes it off; Combine to make pallets / Split all do
-                           every row. On it: one courier CSV entry for the whole pallet (Bulk packs, above), none for its packs,
-                           and each label's courier box gets the pallet's colour, PALLET 1 and PACK 3 OF 5 (script.js section 32) #}
+                           suggests one bulk pack. Each row's Bulk pack switch puts it in or takes it out; Combine into a bulk pack /
+                           Split all do every row. In it: one courier CSV entry for the whole bulk pack (its card, above), none for
+                           its packs, and each label's courier box gets its colour, BULK PACK 1 and PACK 3 OF 5 (script.js section 32).
+                           A bulk pack's own consignments are in its card, not here #}
                         {% set ps = c.pallet_set %}
-                        {% if ps and ps.id not in pallet_ns.seen %}
+                        {% if ps and ps.id not in pallet_ns.seen and not c.pallet %}
                         {% set pallet_ns.seen = pallet_ns.seen + [ps.id] %}
                         <tr class="pl-pallet-row" data-set="{{ ps.id }}">
                             <td colspan="4">
@@ -565,138 +704,17 @@
                                         <strong class="pl-pallet-name">Same address · {{ ps.people|length }} people</strong>
                                         <span class="pl-pallet-count">· {{ ps.packs }} pack{{ '' if ps.packs == 1 else 's' }}</span>
                                         <span class="pl-pallet-where">{{ ps.where }}</span>
-                                        <span class="pl-pallet-ask">Going on one pallet? Combine them to make a pallet, or switch <strong>Pallet</strong> on for the rows that go (any row can join any pallet with its picker).</span>
-                                        <span class="pl-pallet-note" hidden>On the pallet: one courier CSV entry for the whole pallet (Bulk packs, above), none for its packs. Their labels' courier box shows this colour, <span class="pl-pallet-note-name"></span> and the pack number.</span>
+                                        <span class="pl-pallet-ask">Going in one bulk pack? Combine them into a bulk pack, or switch <strong>Bulk pack</strong> on for the rows that go (any row can join any bulk pack with its picker).</span>
+                                        <span class="pl-pallet-join" hidden>Same address as <strong class="pl-pallet-join-name"></strong> (its card is above): Combine to put the rows below in it too, or switch <strong>Bulk pack</strong> on for the ones that go.</span>
+                                        <span class="pl-pallet-note" hidden>In the bulk pack: one courier CSV entry for the whole bulk pack (Bulk packs, above), none for its packs. Their labels' courier box shows this colour, <span class="pl-pallet-note-name"></span> and the pack number.</span>
                                     </span>
-                                    <button type="button" class="pl-btn-small pl-pallet-group" title="Put every row below on one pallet">Combine to make pallets</button>
-                                    <button type="button" class="pl-btn-small pl-btn-plain pl-pallet-ungroup" title="Take every row below off the pallet: each is its own consignment again" hidden>Split all</button>
+                                    <button type="button" class="pl-btn-small pl-pallet-group" title="Put every row below in one bulk pack">Combine into a bulk pack</button>
+                                    <button type="button" class="pl-btn-small pl-btn-plain pl-pallet-ungroup" title="Take every row below out of the bulk pack: each is its own consignment again" hidden>Split all</button>
                                 </div>
                             </td>
                         </tr>
                         {% endif %}
-                        {% set col = c.collection %}
-                        <tr class="pl-con-row{% if c.book == 'unverified' %} pl-needs-check{% elif c.book == 'missing' and not col.on %} pl-no-address{% endif %}{% if c.group %} pl-in-group{% endif %}{% if col.on %} pl-collected{% endif %}" data-id="{{ c.id }}"{% if ps %} data-pallet-set="{{ ps.id }}"{% endif %} data-number="{{ c.number }}" data-packs="{{ c.cartons|length }}"{% if c.file_pallet %} data-bulk="{{ c.file_pallet.token }}"{% endif %} data-place="{{ ps.id if ps else (c.address or c.id) }}" data-name="{{ d.receiver }}"{% if c.group %} data-group="{{ c.group.id }}"{% endif %} data-country="{{ (d.country or 'AU')|upper }}" data-state="{{ d.state }}" data-postcode="{{ d.postcode }}" data-packages="{{ c.packages }}" data-blank="{{ 1 if c.no_address else '' }}" data-original="{{ c.original_json }}" data-missing="{{ '' if col.on else missing_parts(d).strip(',') }}" data-ref="{{ (c.ref or {})|tojson|forceescape }}"{% if c.ref_held %} data-ref-held="{{ c.ref_held|tojson|forceescape }}"{% endif %}>
-                            <td class="pl-courier-num">
-                                <button type="button" class="pl-edit-btn" title="Edit address" aria-label="Edit address of consignment {{ c.number }}">✏️</button>{{ c.number }}
-                                {% if c.sno %}<span class="pl-sno" title="S.No in the distribution file (the start of its labels' serial)">S.No {{ c.sno }}</span>{% endif %}
-                            </td>
-                            <td class="pl-who-cell">
-                                <div class="pl-fold"><div class="pl-fold-inner">
-                                <span class="pl-show-receiver">{{ d.receiver }}</span>
-                                {# 📍 Map: Google Maps searched for this receiver and address in a new tab (script.js keeps it
-                                   up to date after an edit: mapsUrl) #}
-                                <a class="pl-map" href="https://www.google.com/maps/search/?api=1&amp;query={{ [d.receiver, d.line1, d.line2, d.suburb, d.state, d.postcode, {'AU': 'Australia', 'NZ': 'New Zealand'}.get((d.country or 'AU')|upper, d.country)]|select|join(', ')|urlencode }}"
-                                   target="_blank" rel="noopener noreferrer" title="Search Google Maps for this receiver and address (opens a new tab)">📍 Map</a>
-                                <div class="issue-detail pl-show-contact">{% if d.contact %}Attn {{ d.contact }}{% endif %}</div>
-                                {# Authority to leave, on or off in one click (script.js section 11); the ✏️ editor's tick box shows the same #}
-                                {% set atl = d.authority_to_leave %}
-                                <button type="button" class="pl-atl" aria-pressed="{{ 'true' if atl else 'false' }}"
-                                        aria-label="Authority to leave for consignment {{ c.number }}"
-                                        title="{{ 'Authority to leave: on. The courier may leave it without a signature. Click to turn it off.' if atl else 'Authority to leave: off. Someone signs for it. Click to let the courier leave it without a signature.' }}"><span class="pl-atl-switch" aria-hidden="true"></span><span class="pl-atl-text">ATL</span></button>
-                                {# On a pallet or not, any row (section 32): the colour says which. On: the picker says which pallet
-                                   (another one to move it there, or a new one) and the tag names it #}
-                                <button type="button" class="pl-pallet-switch" aria-pressed="false" aria-label="Pallet for consignment {{ c.number }}"
-                                        title="Put this consignment on a pallet"><span class="pl-pallet-knob" aria-hidden="true"></span><span>Pallet</span></button>
-                                <select class="pl-pallet-pick" aria-label="Which pallet consignment {{ c.number }} is on" hidden></select>
-                                <span class="pl-courier-tag pl-tag-pallet" hidden></span>
-                                <span class="pl-pallet-mixed issue-detail" hidden>⚠ Different addresses on this pallet: check where it goes.</span>
-                                <span class="pl-courier-tag pl-tag-edited"{% if not c.edited or c.edit_source in ('book', 'official') %} hidden{% endif %}>Edited</span>
-                                <span class="pl-courier-tag pl-tag-filled" title="{{ c.filled }}. Use ✏️ → Reset to Excel to undo."{% if c.edit_source != 'official' %} hidden{% endif %}>Postcode filled</span>
-                                <span class="pl-courier-tag pl-tag-book" title="Filled in from the address book. Use ✏️ → Reset to Excel to undo."{% if c.edit_source != 'book' %} hidden{% endif %}>Address book</span>
-                                {% if c.book == 'unverified' %}<span class="pl-courier-tag pl-tag-check" title="Not in the address book yet: it's saved there when you generate. Open ✏️ to compare with saved addresses.">New address</span>{% endif %}
-                                {% if c.no_address %}<span class="pl-courier-tag pl-tag-missing" title="No address in the file. Open ✏️ to pick a saved address or type one in."{% if col.on %} hidden{% endif %}>No address</span>{% endif %}
-                                {% if c.postcode_from %}<span class="pl-courier-tag pl-tag-book" title="Your verified addresses give {{ d.suburb }} this {{ 'state and postcode' if c.state_from else 'postcode' }}, so it was put in{% if c.postcode_from[0] and c.postcode_from[0] != c.postcode_from[1] %} (the file said {{ c.postcode_from[0] }}){% endif %}. Use ✏️ to change it.">{{ (c.state_from ~ ' ') if c.state_from }}{{ c.postcode_from[1] }} from verified</span>{% endif %}
-                                {% if c.book_note %}<div class="issue-detail pl-also-for">{{ c.book_note }}</div>{% endif %}
-                                </div></div>
-                                {# Collected from the warehouse instead of sent: ticked by itself only when the address says Kyle
-                                   collects; the rest by hand (a name the file gives is filled in). The name fills the label's courier region in that person's colour (script.js section 30) #}
-                                <div class="pl-collect{% if col.on %} pl-collect-on{% endif %}" data-auto="{{ 1 if col.auto else '' }}">
-                                    <label class="pl-collect-toggle" title="Not sent by courier: left out of the courier CSV; each label's courier region names who collects">
-                                        <input type="checkbox" class="pl-collect-check"{% if col.on %} checked{% endif %} aria-label="Collect consignment {{ c.number }} from the warehouse"> Collect from warehouse
-                                    </label>
-                                    <div class="pl-collect-who"{% if not col.on %} hidden{% endif %}>
-                                        <input type="text" class="pl-collect-name" list="pl-collector-names" maxlength="40" value="{{ col.name or col.suggested }}"
-                                               placeholder="Who collects?" autocomplete="off" aria-label="Who collects consignment {{ c.number }}">
-                                        <div class="pl-collect-region" aria-live="polite" title="The courier region of these labels"><span class="pl-collect-text"></span><span class="pl-collect-new" hidden>new colour</span></div>
-                                    </div>
-                                </div>
-                                {# ✏️: the receiver and Attn open into fields where they're shown #}
-                                <div class="pl-unfold" inert><div class="pl-fold-inner pl-edit-who">
-                                    {% for field, label in [('receiver', 'Receiver Name'), ('contact', 'Contact (Attn)')] %}
-                                    <div class="input-field">
-                                        <label for="edit-{{ c.number }}-{{ field }}">{{ label }}</label>
-                                        <input type="text" id="edit-{{ c.number }}-{{ field }}" data-field="{{ field }}" value="{{ d[field] }}">
-                                    </div>
-                                    {% endfor %}
-                                    <label class="pl-edit-atl" for="edit-{{ c.number }}-atl">
-                                        <input type="checkbox" id="edit-{{ c.number }}-atl" data-field="authority_to_leave"{% if d.authority_to_leave %} checked{% endif %}> Authority to leave
-                                    </label>
-                                </div></div>
-                            </td>
-                            <td class="pl-address-cell">
-                                <div class="pl-fold"><div class="pl-fold-inner">
-                                <div class="pl-show-address">{% if c.address %}{{ address_parts(d) }}{% else %}<span class="pl-no-address-text">No address — left out of the courier CSV</span>{% endif %}</div>
-                                {% if c.fill_note %}<div class="issue-detail pl-fill-note">Postcode not filled in: {{ c.fill_note }}.</div>{% endif %}
-                                </div></div>
-                                <div class="pl-unfold pl-editor" inert><div class="pl-fold-inner">
-                                    <div class="pl-edit-address">
-                                        {% for field, label in [('line1', 'Address Line 1'), ('line2', 'Address Line 2'), ('suburb', 'Suburb'), ('state', 'State'), ('postcode', 'Postcode'), ('country', 'Country')] %}
-                                        <div class="input-field pl-edit-{{ field }}">
-                                            <label for="edit-{{ c.number }}-{{ field }}">{{ label }}</label>
-                                            <input type="text" id="edit-{{ c.number }}-{{ field }}" data-field="{{ field }}" value="{{ d[field] }}"{% if field == 'country' %} list="pl-countries" placeholder="AU" title="AU, NZ or another country: decides whether the export details go in the OpenFreight CSV"{% endif %}>
-                                        </div>
-                                        {% endfor %}
-                                    </div>
-                                    {# Closest saved addresses: re-ranked live as any field is typed in #}
-                                    <div class="pl-closest" data-status="{{ c.book }}">
-                                        <div class="pl-closest-title"{% if not c.suggestions %} hidden{% endif %}>Closest saved addresses <span class="issue-detail">— most likely first, updated as you type. Click one to fill the fields.</span></div>
-                                        <ul class="pl-closest-list">
-                                            {% for s in c.suggestions %}
-                                            <li><button type="button" class="pl-closest-item" data-entry="{{ s.json }}">
-                                                <span class="pl-closest-why">{{ s.why }}</span>
-                                                <strong>{{ s.receiver }}{% if s.contact %} · Attn {{ s.contact }}{% endif %}</strong>
-                                                <span class="pl-closest-address">{{ s.address }}{% if s.verified_at %} · ✓ Verified{% endif %}</span>
-                                            </button></li>
-                                            {% endfor %}
-                                        </ul>
-                                        <p class="pl-closest-none"{% if c.suggestions or c.book not in ('unverified', 'missing') %} hidden{% endif %}>{% if c.book == 'missing' %}⚠ No saved address for this receiver in the address book. Type the address in above; it will be saved to the address book when you generate.{% else %}⚠ No similar address in the address book. Check this address against the job before generating — it will be saved to the address book as it is.{% endif %}</p>
-                                    </div>
-                                    <div class="issue-detail">From Excel: {{ c.source_text }}</div>
-                                    <div class="pl-edit-actions">
-                                        <button type="button" class="pl-btn-small pl-edit-save">Save</button>
-                                        <button type="button" class="pl-btn-small pl-btn-plain pl-edit-cancel">Cancel</button>
-                                        <button type="button" class="pl-btn-small pl-btn-plain pl-edit-reset">Reset to Excel</button>
-                                        <button type="button" class="pl-btn-small pl-btn-plain pl-edit-clear" title="Empty the address fields (receiver and contact stay)">Clear address</button>
-                                    </div>
-                                </div></div>
-                                {# Suggestions, best first: the address book's saved address (verified first), then what the saved
-                                   addresses say about the suburb (one field at a time), then the official data's verdict and fixes #}
-                                <div class="pl-book-opts" data-options="{{ (c.book_options or [])|tojson|forceescape }}"></div>
-                                <div class="pl-book-hints" data-hints="{{ (c.locality_hints or [])|tojson|forceescape }}"></div>
-                                <div class="pl-ref" aria-live="polite"></div>
-                                <div class="pl-items-label">Items <span class="pl-items-count">{{ c.cartons|length }}</span></div>
-                                <div class="pl-items">{% for x in c.cartons %}
-                                <div class="pl-carton">{% if courier_mode %}<strong class="pl-carton-ref">{{ x.ref_code }}</strong> <span class="pl-carton-store">{{ x.store }}</span>{% else %}{{ x.label_name or x.item_reference }}{% endif %} <span class="issue-detail pl-carton-spec">{{ x.packing_spec }}</span>
-                                    <div class="issue-detail pl-carton-facts">
-                                        {% if x.size_cm %}{{ x.size_cm|join(' × ') }} cm{% else %}<span class="pl-no-size">no size</span>{% endif %}
-                                        · {{ x.item_type }}
-                                    </div>
-                                    <label class="pl-weight-field" title="From Packing Specs: {{ x.weight_default }} kg">Weight
-                                        <input type="text" inputmode="decimal" class="pl-weight-input{% if x.weight_kg != x.weight_default %} pl-weight-changed{% endif %}"
-                                               data-pack="{{ x.pack_key }}" data-default="{{ x.weight_default }}" value="{{ x.weight_kg }}"
-                                               aria-label="Weight in kg of {{ x.label_name or x.item_reference }}"> kg
-                                    </label>
-                                </div>{% endfor %}</div>
-                            </td>
-                            <td>
-                                <select class="pl-service-input" id="service-{{ c.number }}" aria-label="Service code for consignment {{ c.number }}">
-                                    <option value="">Same as main{% if courier.fixed.service_code %} ({{ courier.fixed.service_code }}){% endif %}</option>
-                                    {% for o in courier.service_options %}
-                                    <option value="{{ o.code }}" title="{{ o.description }}"{% if o.code == c.service_code %} selected{% endif %}>{{ o.code }} · {{ o.description }}</option>
-                                    {% endfor %}
-                                </select>
-                            </td>
-                        </tr>
+                        {% if not c.pallet %}{{ con_row(c) }}{% endif %}
                         {% endfor %}
                         </tbody>
                     </table>
