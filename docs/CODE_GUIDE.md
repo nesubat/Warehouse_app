@@ -1306,7 +1306,7 @@ Each code type's **weight** and **item type** are set on the page (OB, CS and FP
 
 **Other specs** (A4 box, Half A4 box, A3 box, Half A3 box, SRA3, P7 / P5 / P1 jiffy bag…) are matched by name, ignoring capitals and punctuation, and use the length, width, height, weight and item type saved on the page. A spec found in a file that the page doesn't list is added to it with no values, marked **Needs size** (`note_unknown()`). Until it's filled in, its dimensions stay blank in the CSV and the preview warns with a link to the page. A spec with no weight uses 2 kg.
 
-**Weights in the preview.** Every carton in the consignment table has a **Weight** box, starting at its spec's weight from the page (a pallet at 200 kg). A changed value is outlined, kept in the hidden `carton_weights` field (`{pack key: kg}`) and sent with Update Previews and Generate (`carton_weight()`). An empty box goes back to the spec's weight; a value that isn't a number between 0 and 5,000 is outlined red and ignored. Under each carton the table also shows the size and item type that will go into the CSV.
+**Weights in the preview.** Every carton in the consignment table has a **Weight** box, starting at its spec's weight from the page (a pallet at 200 kg); a bulk pack's is in its card, keyed `pallet:<token>`. A changed value is outlined, kept in the hidden `carton_weights` field (`{pack key: kg}`) and sent with Update Previews and Generate (`carton_weight()`). An empty box goes back to the spec's weight; a value that isn't a number between 0 and 5,000 is outlined red and ignored. Under each carton the table also shows the size and item type that will go into the CSV.
 
 **Check a code** at the bottom of the page shows how any Packing Spec will be read.
 
@@ -1856,40 +1856,60 @@ The rule that every unit lands on exactly one label is enforced in `horizontal_d
 
 **After a fix** (section 25 `refresh`): the page moves on to the next consignment still to check (after it, else the first), not while a row is being edited; when the one just fixed was the last, the page stays where it is (it used to scroll up to the table's bar).
 
-### 10.33 Pallets (`courier_export.mark_pallets`)
+### 10.33 Pallets / bulk packs (`courier_export.mark_pallets`, `bulk_entries`)
 
-Packs at one address for different people go on one pallet, booked outside the courier CSV.
+Packs put together on one pallet (a bulk pack), which goes to the courier as one CSV entry of its own.
+- **From the file**: a **Bulk packs** column (`_header_field` 'bulk_pack': 'Bulk packs:', 'Bulk pack spec', 'Pallet') whose
+  merged cell over several stores' rows holds the bulk pack's own Packing Spec (`Pallet1200800500`, `CS700600300`); a
+  cell of its own is a bulk pack of one store; blank, x or - is none. Read by all three readers through
+  `bulk_pack_reader(ws, col)` into each pack group's `'bulk'` = `{'id': 'Running Zones!P7', 'spec', 'cells': 'P7:P12'}`
+  (the id names the cell, so it's the same on every refresh). Each carton keeps it; each consignment gets `file_pallet`
+  (`{'token': 'file:<id>', 'spec', 'cells'}`, its first pack's; a warning when its packs are in different cells).
 - **One consignment per person** (`build_consignments`): packs are grouped by address *and* person (receiver +
   Attn, `_norm`), and `pack_destination`'s id for an addressed pack is `address | receiver | Attn`, so each person at
   an address is their own consignment, CSV row and set of edits. The same person's packs at one address stay one.
 - **Numbered in the distro's order**: `build_consignments` sorts consignments by their first pack's (tab, `store_no`, place in the file) and numbers them 1..N, so #1 is the file's first store; `c['sno']` is that pack's serial without the pack ('01T1'). The preview shows it under the number ('S.No 01', or '01T2' with several tabs; vertical files from `_label_serials`).
-- **Sets** (suggestions; `mark_pallets`, run at the end of `build_consignments`): consignments whose addresses are
-  one place (`similar_addresses`) with 2 or more people between their packs. A person is the pack's own receiver +
-  Attn (`_who_key`; each carton keeps `receiver` / `contact`). `c['pallet_set']` (with `where`, the address) on every
-  member, else None.
-- **Pallets** (chosen): any consignment, alone or with any others, at any address. Its edit's `'pallet'` is the
-  pallet's token (`pallet_token`: the id of the row that started it; `True`, from before tokens, is its address's
-  pallet). Same token, one pallet: `c['pallet']` = `{'no', 'name', 'colour', 'where', 'token', 'mixed',
-  'addresses'}`, numbered by lowest consignment number; `mixed` when its addresses differ (the preview's note and
-  the job report's "DIFFERENT ADDRESSES"). `x['pallet']` adds `x` (the pack's first box), `boxes` and `n` (every box on the
-  pallet), counted in label order (a `2 x` pack is two boxes: its labels are x and x + 1), and the pack's `receiver` /
-  `contact`. Collect from warehouse wins. `sendable`
-  leaves pallets out of the CSV, the label map's consignments and the address book; the label map lists them in
-  `not_in_courier_csv` with `'pallet': 'PALLET 1'`, which `packing_slots` treats like a collected pack.
+- **Sets** (suggestions): consignments whose addresses are one place (`similar_addresses`) with 2 or more people
+  between their packs; one with no postcode yet counts when it has a street (a suburb alone doesn't). A person is the
+  pack's own receiver + Attn (`_who_key`). `c['pallet_set']` (with `where`, `packs`) on every member, else None. The
+  courier warnings suggest them by number: "Same address as PALLET 1, not on it: #5 …" (someone at a pallet's address
+  left off it) and "Same address, not on a pallet: #6 …, #7 …".
+- **Pallets** (chosen): `pallet_token(c, edit)`: the edit's `'pallet'` when it has one (the token of the row that
+  started the pallet; `False`: taken off; `True`, from before tokens: its address's pallet), else the file's
+  `file_pallet` token. Same token, one pallet: `c['pallet']` = `{'no', 'name', 'colour', 'where', 'token', 'mixed',
+  'addresses', 'cells'}` plus its courier CSV entry: `'spec'` (typed in the preview: `pallet_specs` {token: spec}; else
+  the file's; else none: the Packing Specs page's pallet weight and item type, `resolver().formula`, with no size),
+  `'size_cm'`, `'weight_kg'` (`carton_weights['pallet:<token>']`), `'weight_default'`, `'item_type'`, `'goes_to'` (the
+  lowest-numbered consignment on it with a complete address: its address and service), `'destination'`. Numbered by
+  lowest consignment number; `mixed` when its addresses differ. `x['pallet']` adds `x` / `n`: the pack's place among
+  the pallet's packs in label order (**packs, not boxes**: a `2 x` pack is one) and the pack's `receiver` / `contact`.
+  Collect from warehouse wins. Warnings: "Bulk pack PALLET 2 has no complete address" (major: no CSV entry), "No size
+  for bulk pack …", "Bulk pack PALLET 1 holds different addresses: its courier CSV entry goes to #1's".
+- **The courier CSV**: `sendable` leaves the packs on a pallet out; `bulk_entries(consignments)` gives one entry per
+  pallet with an address, as (consignments, cartons) the writers, the recipe and the address book take as they are,
+  after the packs' rows, under its `goes_to` number. Item Reference `PALLET1QWXK Rebel Miranda`
+  (`bulk_item_references`: a code no pack has); Courier Import's is `PALLET 1 - Rebel Miranda`.
+- **Label map**: the packs on a pallet are in `not_in_courier_csv` with `'pallet': 'PALLET 1'` (`packing_slots` treats
+  them like a collected pack: no courier label expected); the pallets are in `bulk_packs` (name, Item Reference, code,
+  spec, size, weight, the packs on it, `csv_row`).
+- **Stitch Labels** (`plan_stitch`): a courier label with a pallet's code (`find_bulk_code`) is set aside, never stitched
+  and never "unmatched": `plan['bulk']`, drawn 4-up after the packing labels (before the unmatched ones), with a report
+  section "Bulk packs - one courier label each, not stitched" and "Bulk packs without a courier label".
 - **Colours** (`collectors.PALLET_PALETTE`, `pallet_colour`): strong fills with white ink, none a yellow, light blue or
   green and none in `PALETTE`, so a pallet is never taken for a collection.
 - **Labels** (`generate_packing_labels`, `addresses[pack]['pallet']`): the courier region filled in the pallet's colour
-  with `PALLET 1`, `BOX 3 OF 6` and the pack's own receiver and Attn (not the address: the pallet goes to one);
-  its Deliver to line is that pack's person too. The rest of the label (`BOX 1 OF 2`) as before.
-- **Report**: `pallet_summary()` -> "Pallets - no courier CSV entry by design" and a fact per pallet; not counted as
-  left out. Stitch Labels' page counts them as "on a pallet".
-- **Preview**: `_pallet_order` (app.py) puts a set's rows together in number order, where the first was (not when one
-  is in a same-receiver group), under a `.pl-pallet-row` amber banner (address, people, packs, Combine to make pallets / Split
-  all). Every row has a `.pl-pallet-switch` (on: its address's pallet if one of its people is on one, else a new
-  token) and, when on, a `.pl-pallet-pick` (every pallet, New pallet). Section 32 `paint` numbers pallets as Generate
-  does, colours the rows, banners and switches, and shows `.pl-pallet-mixed` when a pallet's rows differ in
-  `data-place` (their set, else their address).
-- **Tests**: `tests/test_pallets.py`.
+  with `PALLET 1`, `PACK 3 OF 6` and the pack's own receiver and Attn. A `2 x` pack on a pallet is one pack: one set of
+  pages, no `BOX 1 OF 2` watermark or chip (those are for boxes sent one by one, each with its courier label).
+- **Report**: `pallet_summary()` -> "Pallets (bulk packs) - one courier CSV entry each" with each pallet's spec, size,
+  weight, item type, packs per person, rows and where it goes; a fact per pallet ('Pallet 1: 29 packs').
+- **Preview**: a **Bulk packs** card per pallet above the consignment table (its colour, where it came from, the CSV
+  entry with a Packing Spec box (`#pallet-specs`, script.js section 13) and a Weight box (`data-pack="pallet:<token>"`),
+  the packs on it). `_pallet_order` (app.py) puts a set's rows together under a `.pl-pallet-row` amber banner (Combine
+  to make pallets / Split all). Every row has a `.pl-pallet-switch` and, when on, a `.pl-pallet-pick`; a row from a
+  Bulk packs cell carries `data-bulk` (its file token): it starts on that pallet, switching it off saves `'pallet':
+  false`, switching it on again puts it back there. Section 32 `paint` numbers pallets as Generate does and shows
+  `#pl-bulk-stale` (Update Previews) once the pallets differ from the cards.
+- **Tests**: `tests/test_pallets.py`, `tests/test_bulk_packs.py`.
 
 ### 10.19 Back up & move data (`data_transfer.py`, `/data-transfer`)
 

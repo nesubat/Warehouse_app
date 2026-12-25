@@ -392,6 +392,8 @@
                     <p class="pl-config-hint">{{ courier.carton_count }} {{ 'items' if courier_mode else 'cartons' }} in {{ courier.consignments|length }} consignments. Packs going to the same address share one consignment. Use ✏️ to correct an address, then 🔄 Update Previews to regroup.</p>
                     <input type="hidden" id="consignment-edits" name="consignment_edits" value="{{ courier.edits_json }}">
                     <input type="hidden" id="carton-weights" name="carton_weights" value="{{ courier.weights_json }}">
+                    {# The bulk packs' Packing Specs typed in their cards: {pallet token: spec} (script.js section 13) #}
+                    <input type="hidden" id="pallet-specs" name="pallet_specs" value="{{ courier.pallet_specs_json }}">
                     {# Who collects from the warehouse: saved names and colours, for the rows' Collect boxes (script.js section 30) #}
                     <div id="pl-collectors" data-collectors="{{ courier.collectors|tojson|forceescape }}" hidden></div>
                     {# Pallet colours, in order: pallet 1 the first (collectors.PALLET_PALETTE; script.js section 32) #}
@@ -467,6 +469,53 @@
                         <div class="pl-issues-head"><strong>To check</strong> <span class="pl-issues-summary"></span></div>
                         <div class="pl-issues-list"></div>
                     </div>
+                    {# Bulk packs (pallets): each goes in the courier CSV as one entry of its own, its courier label stuck on the
+                       pallet (Stitch Labels sets it aside); the packs on it have none. From the file's Bulk packs column (a
+                       merged cell over the stores that go together) or the rows' Pallet switches (courier_export.mark_pallets,
+                       pallet_summary). The entry's weight and Packing Spec can be changed here (script.js section 13) #}
+                    {% if courier.pallets %}
+                    <div class="pl-bulk" id="pl-bulk">
+                        <div class="pl-bulk-head"><strong>Bulk packs</strong> <span class="issue-detail">— {{ courier.pallets|length }} pallet{{ '' if courier.pallets|length == 1 else 's' }}. Each is one entry in the courier CSV: its courier label goes on the pallet and isn't stitched. The packs on it get no courier label; their labels say the pallet and PACK 3 OF 6 in its colour.</span></div>
+                        <p class="pl-bulk-stale" id="pl-bulk-stale" hidden>Pallets or a Packing Spec changed: 🔄 Update Previews to see the courier CSV entries as they are now.</p>
+                        {% for p in courier.pallets %}
+                        <div class="pl-bulk-card" data-token="{{ p.token }}" style="--pallet-fill: {{ p.colour.fill }}; --pallet-ink: {{ p.colour.ink }};">
+                            <div class="pl-bulk-title">
+                                <span class="pl-courier-tag pl-tag-pallet">{{ p.name }}</span>
+                                <strong>{{ p.packs }} pack{{ '' if p.packs == 1 else 's' }}</strong>
+                                <span class="issue-detail">· {{ p.numbers|length }} consignment{{ '' if p.numbers|length == 1 else 's' }} · {% if p.cells %}from the file's Bulk packs cell {{ p.cells }}{% else %}made here with the Pallet switches{% endif %}</span>
+                            </div>
+                            <div class="pl-bulk-entry">
+                                <div class="pl-bulk-label">In the courier CSV</div>
+                                {% if p.destination %}
+                                <div><strong>{{ p.destination.receiver }}</strong>{% if p.destination.contact %} · Attn {{ p.destination.contact }}{% endif %} — {{ address_parts(p.destination) }}
+                                    <span class="issue-detail">(#{{ p.goes_to }}'s address and service{% if p.service_code_used %} {{ p.service_code_used }}{% endif %}: change them in its row)</span></div>
+                                {% else %}
+                                <div class="pl-no-address-text">No complete address on this pallet: give one of its consignments an address with ✏️. Until then it's left out of the courier CSV.</div>
+                                {% endif %}
+                                {% if p.mixed %}<div class="pl-pallet-mixed">⚠ Different addresses on this pallet: its courier CSV entry goes to #{{ p.goes_to }}'s.</div>{% endif %}
+                                <div class="pl-bulk-fields">
+                                    <label class="pl-weight-field">Packing Spec
+                                        <input type="text" class="pl-bulk-spec" data-token="{{ p.token }}" data-default="{{ p.spec if p.spec_from == 'file' else '' }}"
+                                               value="{{ p.spec }}" placeholder="e.g. Pallet1200800500" aria-label="Packing Spec of {{ p.name }}">
+                                    </label>
+                                    <span class="issue-detail">{% if p.size_cm %}{{ p.size_cm|join(' × ') }} cm · {{ p.cubic }} m³{% else %}<span class="pl-no-size">no size</span>{% endif %} · {{ p.item_type }}</span>
+                                    <label class="pl-weight-field" title="From Packing Specs: {{ p.weight_default }} kg">Weight
+                                        <input type="text" inputmode="decimal" class="pl-weight-input{% if p.weight_kg != p.weight_default %} pl-weight-changed{% endif %}"
+                                               data-pack="pallet:{{ p.token }}" data-default="{{ p.weight_default }}" value="{{ p.weight_kg }}"
+                                               aria-label="Weight in kg of {{ p.name }}"> kg
+                                    </label>
+                                </div>
+                            </div>
+                            <details class="pl-bulk-packs" open>
+                                <summary>The packs on it ({{ p.packs }})</summary>
+                                <ul>{% for m in p.members %}
+                                    <li>#{{ m.number }} <strong>{{ m.receiver }}</strong>{% if m.contact %} · Attn {{ m.contact }}{% endif %}: {% for x in m.packs %}{{ x.label }} <span class="issue-detail">{{ x.spec }}</span>{{ ', ' if not loop.last }}{% endfor %}</li>
+                                {% endfor %}</ul>
+                            </details>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% endif %}
                     {# Green and folded away when every consignment checks out; open (with Hide) when there's something to check #}
                     <div class="pl-con-bar" id="pl-con-bar">
                         <span class="pl-con-state" id="pl-con-state">{{ courier.consignments|length }} consignment{{ '' if courier.consignments|length == 1 else 's' }}</span>
@@ -503,8 +552,8 @@
                         {% endif %}
                         {# Several people at one address (each their own consignment): kept together under this banner, which
                            suggests one pallet. Each row's Pallet switch puts it on or takes it off; Combine to make pallets / Split all do
-                           every row. On it: no courier CSV entry, and each label's courier box gets the pallet's colour,
-                           PALLET 1 and PACK 3 OF 5 (script.js section 32) #}
+                           every row. On it: one courier CSV entry for the whole pallet (Bulk packs, above), none for its packs,
+                           and each label's courier box gets the pallet's colour, PALLET 1 and PACK 3 OF 5 (script.js section 32) #}
                         {% set ps = c.pallet_set %}
                         {% if ps and ps.id not in pallet_ns.seen %}
                         {% set pallet_ns.seen = pallet_ns.seen + [ps.id] %}
@@ -514,10 +563,10 @@
                                     <span class="pl-pallet-swatch" aria-hidden="true"></span>
                                     <span class="pl-pallet-title">
                                         <strong class="pl-pallet-name">Same address · {{ ps.people|length }} people</strong>
-                                        <span class="pl-pallet-count">· {{ ps.boxes }} box{{ '' if ps.boxes == 1 else 'es' }}</span>
+                                        <span class="pl-pallet-count">· {{ ps.packs }} pack{{ '' if ps.packs == 1 else 's' }}</span>
                                         <span class="pl-pallet-where">{{ ps.where }}</span>
                                         <span class="pl-pallet-ask">Going on one pallet? Combine them to make a pallet, or switch <strong>Pallet</strong> on for the rows that go (any row can join any pallet with its picker).</span>
-                                        <span class="pl-pallet-note" hidden>On the pallet: no courier CSV entry, book it separately. Their labels' courier box shows this colour, <span class="pl-pallet-note-name"></span> and the pack number.</span>
+                                        <span class="pl-pallet-note" hidden>On the pallet: one courier CSV entry for the whole pallet (Bulk packs, above), none for its packs. Their labels' courier box shows this colour, <span class="pl-pallet-note-name"></span> and the pack number.</span>
                                     </span>
                                     <button type="button" class="pl-btn-small pl-pallet-group" title="Put every row below on one pallet">Combine to make pallets</button>
                                     <button type="button" class="pl-btn-small pl-btn-plain pl-pallet-ungroup" title="Take every row below off the pallet: each is its own consignment again" hidden>Split all</button>
@@ -526,7 +575,7 @@
                         </tr>
                         {% endif %}
                         {% set col = c.collection %}
-                        <tr class="pl-con-row{% if c.book == 'unverified' %} pl-needs-check{% elif c.book == 'missing' and not col.on %} pl-no-address{% endif %}{% if c.group %} pl-in-group{% endif %}{% if col.on %} pl-collected{% endif %}" data-id="{{ c.id }}"{% if ps %} data-pallet-set="{{ ps.id }}"{% endif %} data-number="{{ c.number }}" data-boxes="{{ c.packages }}" data-place="{{ ps.id if ps else (c.address or c.id) }}" data-name="{{ d.receiver }}"{% if c.group %} data-group="{{ c.group.id }}"{% endif %} data-country="{{ (d.country or 'AU')|upper }}" data-state="{{ d.state }}" data-postcode="{{ d.postcode }}" data-packages="{{ c.packages }}" data-blank="{{ 1 if c.no_address else '' }}" data-original="{{ c.original_json }}" data-missing="{{ '' if col.on else missing_parts(d).strip(',') }}" data-ref="{{ (c.ref or {})|tojson|forceescape }}"{% if c.ref_held %} data-ref-held="{{ c.ref_held|tojson|forceescape }}"{% endif %}>
+                        <tr class="pl-con-row{% if c.book == 'unverified' %} pl-needs-check{% elif c.book == 'missing' and not col.on %} pl-no-address{% endif %}{% if c.group %} pl-in-group{% endif %}{% if col.on %} pl-collected{% endif %}" data-id="{{ c.id }}"{% if ps %} data-pallet-set="{{ ps.id }}"{% endif %} data-number="{{ c.number }}" data-packs="{{ c.cartons|length }}"{% if c.file_pallet %} data-bulk="{{ c.file_pallet.token }}"{% endif %} data-place="{{ ps.id if ps else (c.address or c.id) }}" data-name="{{ d.receiver }}"{% if c.group %} data-group="{{ c.group.id }}"{% endif %} data-country="{{ (d.country or 'AU')|upper }}" data-state="{{ d.state }}" data-postcode="{{ d.postcode }}" data-packages="{{ c.packages }}" data-blank="{{ 1 if c.no_address else '' }}" data-original="{{ c.original_json }}" data-missing="{{ '' if col.on else missing_parts(d).strip(',') }}" data-ref="{{ (c.ref or {})|tojson|forceescape }}"{% if c.ref_held %} data-ref-held="{{ c.ref_held|tojson|forceescape }}"{% endif %}>
                             <td class="pl-courier-num">
                                 <button type="button" class="pl-edit-btn" title="Edit address" aria-label="Edit address of consignment {{ c.number }}">✏️</button>{{ c.number }}
                                 {% if c.sno %}<span class="pl-sno" title="S.No in the distribution file (the start of its labels' serial)">S.No {{ c.sno }}</span>{% endif %}

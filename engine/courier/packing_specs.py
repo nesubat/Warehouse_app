@@ -288,4 +288,7 @@ class SpecStore:
                 return {'size_cm': size, 'weight_kg': s.get('weight') or FALLBACK_WEIGHT,
                         'item_type': s.get('item_type') or 'Carton', 'kind': 'named' if size else 'incomplete'}
             return {'size_cm': None, 'weight_kg': FALLBACK_WEIGHT, 'item_type': 'Carton', 'kind': 'unknown'}
+        # The code types' weights and item types, for a bulk pack made in the preview with no spec yet (a pallet of the
+        # page's pallet weight: courier_export.mark_pallets)
+        resolve.formula = data['formula']
         return resolve

@@ -23,7 +23,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.cell import column_index_from_string
 
 from engine.packing_labels.packing_label_generator import (_header_field, _issue, _row_ranges, _norm, _address_key, PackCheckError,
-                                     ADDRESS_FIELDS, with_stores)
+                                     ADDRESS_FIELDS, with_stores, bulk_pack_reader)
 from engine.courier.courier_export import job_series, attn_text
 
 # The columns the Column mapping can set by hand: (field, label, required). The pack columns are added per file
@@ -32,7 +32,7 @@ IMPORT_FIELDS = (
     ('store_name', 'Store Name', False), ('receiver_name', 'Receiver Name', False), ('contact', 'Attn', False),
     ('address_1', 'Address Line 1', False), ('address_2', 'Address Line 2', False), ('address_3', 'Address Line 3', False),
     ('suburb', 'Suburb', False), ('state', 'State', False), ('region', 'Region', False), ('postcode', 'Postcode', False),
-    ('country', 'Country', False),
+    ('country', 'Country', False), ('bulk_pack', 'Bulk packs', False),
 )
 FIELD_NAMES = {f for f, _, _ in IMPORT_FIELDS}
 PACK_FIELD = re.compile(r'pack_(\d{1,3})$')
@@ -205,6 +205,8 @@ def read_allocation(excel_path, header_row, sheet_name=None, columns=None):
                        else (f"{letter[address_keys[0]]} · Address" if address_keys else "Address"))
 
         pack_groups = {}
+        # The Bulk packs column: the stores whose packs go together on one pallet (courier_export.mark_pallets)
+        bulk_at = bulk_pack_reader(ws, cols['bulk_pack']) if 'bulk_pack' in cols else (lambda row: None)
         no_packs, no_receiver, no_address, numbers_only = [], [], [], {}
         store_at = {}  # row -> its store, for the checks below ('Row 11 Macpac Adelaide')
         seen = {}  # (store, address) -> first row: a store listed twice
@@ -250,7 +252,7 @@ def read_allocation(excel_path, header_row, sheet_name=None, columns=None):
                     'address_1': parts.get('address_1', ''), 'address_2': line2,
                     **{k: parts.get(k, '') for k in ('suburb', 'state', 'postcode', 'country')},
                     'region': value(row, cols['region']) if 'region' in cols else '',  # the state's other name (pick_state)
-                    'contact': contact, 'pack_no': n, 'excel_rows': [row], 'items': [],
+                    'contact': contact, 'pack_no': n, 'excel_rows': [row], 'items': [], 'bulk': bulk_at(row),
                 }
     finally:
         wb.close()

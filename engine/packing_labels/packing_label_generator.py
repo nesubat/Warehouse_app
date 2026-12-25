@@ -254,6 +254,9 @@ def _header_field(header):
     if words & {'attn', 'atnn', 'attention'} or h in ('contact', 'contact name', 'contact person', 'receiver contact',
                                                         'receiver contact name', 'attention to'):
         return 'contact'
+    # Bulk packs: the stores whose packs go together in one bulk pack (a pallet), a merged cell over their rows holding
+    # the bulk pack's own Packing Spec ('Bulk packs:', 'Bulk pack', 'Pallet'). Before 'packing spec': 'Bulk pack spec'
+    if BULK_HEADER.fullmatch(h): return 'bulk_pack'
     if 'packing spec' in h: return 'packing_spec'
     if 'job' in h: return 'job_no'
     if 'qty' in h or 'quantity' in h: return 'qty'
@@ -269,7 +272,8 @@ def _header_field(header):
     # Region: the state's other name (New Zealand addresses have regions). Kept beside the address, not in it:
     # courier_export.pick_state uses it for NZ, and for Australia only when it holds a state (not Metro / Regional)
     if place_ok and 'region' in words: return 'region'
-    if place_ok and ('postcode' in h or 'post code' in h or 'postal code' in h or 'zip' in words): return 'postcode'
+    if place_ok and ('postcode' in h or 'post code' in h or 'postal code' in h or 'zip' in words
+                     or POSTCODE_SHORT.fullmatch(h)): return 'postcode'
     if place_ok and 'country' in h: return 'country'
     if 'material' in h: return 'material'
     if 'note' in h: return 'notes'
@@ -280,6 +284,34 @@ def _header_field(header):
     return None
 
 
+# 'Bulk packs:', 'Bulk pack spec', 'Bulk', 'Pallets', 'Pallet group' (_header_field)
+BULK_HEADER = re.compile(r'(?:bulk(?:\s*packs?)?|pallets?)(?:\s*(?:specs?|groups?|packing\s*specs?))?\s*:?')
+# 'P/C', 'P.C.', 'P/Code', 'PCode': a postcode written short (a bare 'PC' isn't one: it could be a piece count)
+POSTCODE_SHORT = re.compile(r'p\s*[/.\\]\s*c(?:ode)?\.?|p\s*code')
+
+
+def bulk_pack_reader(ws, col):
+    """A function row -> the bulk pack that row's packs go in, from the Bulk packs column (col): {'id', 'spec',
+    'cells'}, or None. One merged cell over several rows is one bulk pack for them all (its spec written once); a cell
+    of its own, a bulk pack for that row alone; blank, x or - is none. 'id' names the cell ('Running Zones!P7'): the
+    same on every refresh, so the preview's changes to it are kept."""
+    areas = [m for m in ws.merged_cells.ranges if m.min_col <= col <= m.max_col]
+    letter = get_column_letter(col)
+
+    def at(row):
+        area = next((m for m in areas if m.min_row <= row <= m.max_row), None)
+        top, bottom = (area.min_row, area.max_row) if area else (row, row)
+        value = ws.cell(row=top, column=area.min_col if area else col).value
+        spec = " ".join(str(value).split()) if value is not None else ''
+        if spec.lower() in NO_BULK:
+            return None
+        return {'id': f"{ws.title}!{letter}{top}", 'spec': spec,
+                'cells': f"{letter}{top}:{letter}{bottom}" if bottom > top else f"{letter}{top}"}
+    return at
+
+
+NO_BULK = {'', 'x', '-', '–', 'n/a', 'na', 'none', 'nil', 'no', '0'}
+
 # The columns the preview's Column mapping can set by hand: (field, label, required)
 MAPPABLE_FIELDS = (
     ('packing_spec', 'Packing Spec', True), ('job_no', 'Job Number', True), ('install', 'Install', True),
@@ -289,6 +321,7 @@ MAPPABLE_FIELDS = (
     ('dim_b', 'Breadth', False), ('dim_l', 'Length', False), ('dim_h', 'Height', False), ('dim_d', 'Depth', False), ('address_1', 'Address Line 1', False), ('address_2', 'Address Line 2', False),
     ('suburb', 'Suburb', False), ('state', 'State', False), ('region', 'Region', False), ('postcode', 'Postcode', False),
     ('country', 'Country', False), ('material', 'Material', False), ('notes', 'Notes', False),
+    ('bulk_pack', 'Bulk packs', False),
 )
 
 
@@ -661,6 +694,7 @@ def parse_packing_data(excel_path, header_row, sheet_name=None, columns=None):
     col_ref.setdefault('thumbnail', "Thumbnail")
     current_row = header_row + 1
     last_processed_row = current_row
+    bulk_at = bulk_pack_reader(ws, cols['bulk_pack']) if 'bulk_pack' in cols else None
 
     while True:
         pack_spec_val, pack_top_row, pack_bottom_row = get_cell_info(current_row, cols['packing_spec'])
@@ -696,6 +730,8 @@ def parse_packing_data(excel_path, header_row, sheet_name=None, columns=None):
                 'install': install,
                 **{k: address_parts.get(k, '') for k in ADDRESS_FIELDS},
                 'region': get_val('region'),  # the state's other name (courier_export.pick_state)
+                # The bulk pack (pallet) its Bulk packs cell puts it in: courier_export.mark_pallets
+                'bulk': bulk_at(pack_top_row) if bulk_at else None,
                 'excel_rows': [],
                 'items': []
             }
@@ -1421,9 +1457,10 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
     (sent=False) says so in the courier label region; one collected instead ('collect': 'KYLE TO COLLECT',
     collectors.label_text) gets that note and 'PACK 2 OF 3' there, counted over its store's boxes only, in the
     collector's colours ('collect_colour': {'fill', 'ink'} hex; red on yellow when not given).
-    One on a pallet ('pallet': {'name': 'PALLET 1', 'x', 'n', 'receiver', 'contact', 'colour'},
-    courier_export.mark_pallets) gets 'PALLET 1', 'BOX 3 OF 6' and who the pack is for there instead, in the pallet's
-    colour (not the address: the whole pallet goes to one).
+    One on a pallet, a bulk pack ('pallet': {'name': 'PALLET 1', 'x', 'n', 'receiver', 'contact', 'colour'},
+    courier_export.mark_pallets) gets 'PALLET 1', 'PACK 3 OF 6' and who the pack is for there instead, in the pallet's
+    colour (not the address: the bulk pack's own courier label goes on the pallet). Packs are counted, not boxes: a
+    '2 x' pack on a pallet is one pack, with one set of pages and no BOX watermark (no courier label of its own).
     A pack missing from addresses shows its Excel address.
     report: the job report (draw_report_pages) put in front as page 1; the page numbers returned count it.
     A Packing Spec with a box count in front ('2 x OB170170170', packing_specs.split_count) gets one full set of
@@ -1535,6 +1572,10 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
 
         total_pages = 1 if total_items <= FIRST_PAGE_CELLS else 1 + math.ceil((total_items - FIRST_PAGE_CELLS) / NEXT_PAGE_CELLS)
         boxes, one_box_spec = split_count(spec)
+        if info.get('pallet'):
+            # In a bulk pack: one pack, one label. Its boxes travel together on the pallet and get no courier label of
+            # their own, so no 'BOX 1 OF 2' watermark or chip either (that's for the boxes sent one by one)
+            boxes = 1
         copies[pack_key] = []
         for box in range(1, boxes + 1):
             box_first_page = len(doc)
@@ -1554,9 +1595,10 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                         # Collected, not sent ('Kyle collect from warehouse'): who collects, the store the packs are
                         # for and which of its packs this is, where the courier label would go, filled with that
                         # person's colour (collectors.py: Kyle red on yellow, everyone else their own, same every job).
-                        # On a pallet instead: 'PALLET 1', which of the pallet's packs this is ('PACK 3 OF 5': both
-                        # labels of a '2 x' pack say 3 and 4: boxes are counted) and who it's for (receiver, Attn), in the pallet's colour (white on a strong
-                        # fill, never a collector's), so packers put the boxes together whenever they were packed
+                        # On a pallet (a bulk pack) instead: 'PALLET 1', which of the pallet's packs this is ('PACK 3 OF
+                        # 5': packs are counted, a '2 x' pack is one) and who it's for (receiver, Attn), in the pallet's
+                        # colour (white on a strong fill, never a collector's), so packers put the packs together
+                        # whenever they were packed
                         from engine.addresses.collectors import KYLE_COLOUR, as_rgb
                         colour = (pallet or {}).get('colour') or info.get('collect_colour') or KYLE_COLOUR
                         panel = fitz.Rect(zone_a_rect.x0 + 8, zone_a_rect.y0 + 8, zone_a_rect.x1 - 8, zone_a_rect.y1 - 8)
@@ -1578,8 +1620,8 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                             who = " ".join(str(pallet.get('receiver') or store or '').split())
                             attn = " ".join(str(pallet.get('contact') or '').split())
                             blocks = [fitted(_latin(pallet['name']), 40, 16, 1),
-                                      # This box's number on the pallet: a '2 x' pack's second label is the next
-                                      fitted(f"BOX {pallet['x'] + box - 1} OF {pallet['n']}", 26, 12, 1),
+                                      # This pack's number on the pallet: a '2 x' pack counts once
+                                      fitted(f"PACK {pallet['x']} OF {pallet['n']}", 26, 12, 1),
                                       fitted(_latin(who), 18, 10, 2),
                                       fitted(_latin(f"Attn {attn}") if attn else '', 14, 9, 2)]
                         else:

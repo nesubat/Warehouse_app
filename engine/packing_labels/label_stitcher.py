@@ -109,6 +109,21 @@ def find_code(text, known):
     return None
 
 
+def find_bulk_code(text, known):
+    """The bulk-pack code on a courier label ('PALLET1QWXK', courier_export.bulk_item_references), if it's one of this
+    project's (known), else None. Looked for in the Item Ref first, then anywhere on the label, spaces taken out (a
+    portal that runs the receiver on, 'PALLET1QWXKREBEL', or breaks the line, still has it)."""
+    known = sorted({str(k).upper() for k in known if k}, key=len, reverse=True)
+    if not known:
+        return None
+    for ref in _item_ref_texts(text) + [text]:
+        flat = re.sub(r'\s+', '', ref).upper()
+        found = next((k for k in known if k in flat), None)
+        if found:
+            return found
+    return None
+
+
 def store_after_code(text, code):
     """The store written after a horizontal code on the label, on the code's own line ('Item Ref: 03T1P2 Chadstone'
     -> 'Chadstone'): the Item Ref value runs on over the next lines (the address), which aren't the store. '' when
@@ -674,6 +689,8 @@ def plan_stitch(project_dir, label_map, courier_pdfs, manual=None, layers=None, 
     can be made straight away). new_slots: the packing labels the last stitch's labels went on."""
     packing_path = _packing_pdf(project_dir, label_map)
     by_code, by_ref = label_targets(label_map)
+    # Bulk packs (pallets): one courier CSV entry each, whose courier label goes on the pallet. Set aside, never stitched
+    bulk_of = {b['open360_code'].upper(): b for b in label_map.get('bulk_packs') or [] if b.get('open360_code')}
     if not by_code and not by_ref:
         raise StitchError("This project's label map lists no packing labels.")
     slots = packing_slots(label_map)
@@ -719,7 +736,12 @@ def plan_stitch(project_dir, label_map, courier_pdfs, manual=None, layers=None, 
             if pack is None and not by_code:  # older project without codes: match the Item Ref text
                 pack = next((by_ref[_ref_key(r)] for r in _item_ref_texts(text) if _ref_key(r) in by_ref), None)
                 method = 'item reference' if pack else None
+            bulk = find_bulk_code(text, bulk_of) if pack is None and bulk_of else None
+            if bulk:
+                log.info("    %s p%d: %s's courier label (bulk pack) - goes on the pallet, not stitched", name, i + 1,
+                         bulk_of[bulk]['name'])
             pages.append({'file': name, 'page': i + 1, 'key': key, 'text': text, 'code': code,
+                          'bulk': bulk_of[bulk]['name'] if bulk else None,
                           'layer': layer_of.get(name, last_layer),
                           'pack': pack['item_reference'] if pack else None, 'store': pack.get('store', '') if pack else '',
                           'method': method, 'other_store': other_store,
@@ -748,6 +770,8 @@ def plan_stitch(project_dir, label_map, courier_pdfs, manual=None, layers=None, 
         # 1. Codes (or Item Ref text): each label takes its pack's next box still free
         rest, claimed = [], set()  # claimed: boxes a label of this stitch was booked again for (one label each)
         for p in (p for p in pages if p['layer'] == layer):
+            if p['bulk']:
+                continue  # a bulk pack's: set aside (bulk below)
             if not p['pack']:
                 rest.append(p)
                 continue
@@ -798,6 +822,11 @@ def plan_stitch(project_dir, label_map, courier_pdfs, manual=None, layers=None, 
     without_label = [s + (" (not in the courier CSV)" if s in left_out else '') for s in missing]
     undecided = [r for r in rebooked if r['choice'] not in ('new', 'keep')]
     complete = not unmatched and not undecided and all(s in left_out for s in missing)
+    # The bulk packs' courier labels: printed 4-up after the packing labels, to go on their pallets
+    bulk = [{'file': p['file'], 'page': p['page'], 'key': p['key'], 'name': p['bulk'], 'text': p['text'],
+             'spec': next((b.get('packing_spec', '') for b in bulk_of.values() if b['name'] == p['bulk']), '')}
+            for p in pages if p['bulk']]
+    bulk_missing = [b['name'] for b in bulk_of.values() if b['name'] not in {x['name'] for x in bulk}]
     new_slots = [slot for slot, p in held.items() if p['layer'] == last_layer and slot in done] if layers else list(done)
     log.info("  plan: %d placed (%d by this stitch), %d courier label(s) unmatched, %d packing label(s) without one, "
              "%d to be collected, %d booked again (%d to choose), %d duplicate(s)%s", len(placed), len(new_slots),
@@ -805,7 +834,8 @@ def plan_stitch(project_dir, label_map, courier_pdfs, manual=None, layers=None, 
              " - complete" if complete else '')
     return {'placed': placed, 'unmatched': unmatched, 'duplicates': duplicates, 'without_label': without_label,
             'missing': missing, 'collected': collected, 'slots': slots, 'done': done, 'by_hand': by_hand,
-            'rebooked': rebooked, 'new_slots': new_slots, 'files': [n for n, _ in courier_pdfs], 'complete': complete}
+            'rebooked': rebooked, 'new_slots': new_slots, 'files': [n for n, _ in courier_pdfs], 'complete': complete,
+            'bulk': bulk, 'bulk_missing': bulk_missing}
 
 
 def _why_not(p, project_dir, by_code, elsewhere):
@@ -893,7 +923,8 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
     """Draws the Complete Labels PDF for a plan (plan_stitch), in this order:
       1. the job report (stitching results, then what Generate found), replacing Generate's report page
       2. every packing label in the packing labels' own order, with its courier label where one was found
-      3. courier labels that matched no packing label (no Item Ref / Item Reference, or a code of another job),
+      3. the bulk packs' courier labels (a pallet's own courier CSV entry): never stitched, 4-up to go on the pallets
+      4. courier labels that matched no packing label (no Item Ref / Item Reference, or a code of another job),
          4-up in cut-and-stack order (four_up_order), if add_unmatched
     Each courier label is rendered at 600 dpi only here. logos: {pack item reference: (service code, PNG path or
     None)}: each label's first page gets its service's logo (draw_logos). built_on: the earlier stitch this one adds
@@ -927,6 +958,8 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
     old_map = bool(logos) and logo_region(label_map) is None
     leftovers = [(u, render_label(sources[u['file']][u['page'] - 1]) if add_unmatched else None)
                  for u in unmatched if u.get('page') and u['file'] in sources]
+    bulk = [dict(b) for b in plan.get('bulk', [])]
+    bulk_labels = [(b, render_label(sources[b['file']][b['page'] - 1])) for b in bulk if b['file'] in sources]
     for doc in sources.values():
         doc.close()
 
@@ -936,8 +969,11 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
     out.select(order)
     new_index = {old: n for n, old in enumerate(order)}
 
-    # The courier labels that matched nothing: 4-up at the end, in file order for cut and stack
+    # The bulk packs' courier labels, 4-up after the packing labels; then the ones that matched nothing, in file order
+    # for cut and stack
     margin = (region_mm.get('x') or 4) * MM
+    bulk_spots = add_four_up_pages(out, [img for _, img in bulk_labels], page_rect, margin)
+    bulk_pages = sorted({p for p, _ in bulk_spots})
     spots = add_four_up_pages(out, [img for _, img in leftovers], page_rect, margin) if add_unmatched else []
     four_up_pages = sorted({p for p, _ in spots})
     slots = plan['slots']
@@ -951,10 +987,14 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
         at = lambda idx: idx + 1 + report_pages  # 0-based page in the reordered labels -> 1-based page in the file
         for (entry, _), (page_idx, quadrant) in zip(leftovers, spots):
             entry['four_up'] = f"page {at(page_idx)}, {quadrant}"
+        for (entry, _), (page_idx, quadrant) in zip(bulk_labels, bulk_spots):
+            entry['four_up'] = f"page {at(page_idx)}, {quadrant}"
         groups = [
             f"{_pages([at(n) for n in range(len(order))])}: the packing labels in their own order - {len(placed)} with their "
             f"courier label, {len(plan['missing'])} without" + (f", {len(collected)} collected or on a pallet" if collected else '')
             if order else '',
+            (f"{_pages([at(p) for p in bulk_pages])}: the bulk packs' courier labels, 4-up ({len(bulk_labels)}) - not "
+             f"stitched: stick each on its pallet") if bulk_labels else '',
             (f"{_pages([at(p) for p in four_up_pages])}: courier labels that matched no packing label, 4-up "
              f"({len(leftovers)}) - cut the stack into quarters, then stack top-left, top-right, bottom-left, bottom-right "
              f"to have them in file order" if add_unmatched else
@@ -983,6 +1023,11 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
             {'title': "Same courier label more than its pack has boxes - the first ones were used", 'level': 'warn',
              'items': [f"{d['file']} p{d['page']}: {d['item_reference']} (used {d['first']})" for d in duplicates
                        if not d.get('kept_earlier')]},
+            {'title': "Bulk packs - one courier label each, not stitched: stick it on the pallet", 'level': 'info',
+             'items': [f"{b['name']}" + (f" ({b['spec']})" if b.get('spec') else '') + f": {b['file']} p{b['page']}"
+                       + (f" - {b['four_up']}" if b.get('four_up') else '') for b, _ in bulk_labels]},
+            {'title': "Bulk packs without a courier label - book them from the courier CSV", 'level': 'warn',
+             'items': list(plan.get('bulk_missing', []))},
             {'title': "Packs of several boxes - one packing label and one courier label per box", 'level': 'info',
              'items': [f"{ref}: {n} boxes" for ref, n in boxed]},
             {'title': "Courier services with no logo yet - add one on the Address Book page (Courier services)", 'level': 'warn',
@@ -999,11 +1044,15 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
                   for note, n in Counter(collect_of[s] for s in collected).items()]
         if built_on:  # added to an earlier stitch: its labels are here too
             facts += [("Built on", built_on), ("New in this stitch", len(plan.get('new_slots', [])))]
+        if bulk_labels:
+            facts.append(("Bulk pack labels", f"{len(bulk_labels)} (4-up, not stitched)"))
         if unmatched:
             facts.append(("Courier labels not matched", f"{len(unmatched)} ({'4-up at the end' if add_unmatched else 'left out'})", 'bad'))
         if duplicates:
             facts.append(("Duplicates", len(duplicates), 'warn'))
         facts.append(("Labels", _pages([at(n) for n in range(len(order))]).lower() if order else '-'))
+        if bulk_pages:
+            facts.append(("Bulk 4-up", _pages([at(p) for p in bulk_pages]).lower()))
         if add_unmatched and four_up_pages:
             facts.append(("4-up", _pages([at(p) for p in four_up_pages]).lower()))
         facts += [(name, f"{n} label{'s' if n != 1 else ''}") for name, n in files.items()]
@@ -1036,11 +1085,11 @@ def render_stitch(project_dir, label_map, courier_pdfs, plan, output_path, add_u
     progress.stage(f"Saving the Complete Labels PDF ({len(out)} pages)", 92, 99)
     save_for_print(out, output_path)
     out.close()
-    for u in unmatched:
+    for u in unmatched + bulk:
         u.pop('text', None)
     return {'placed': placed, 'unmatched': unmatched, 'duplicates': duplicates, 'without_label': without_label,
             'report_pages': report_pages, 'groups': [g for g in groups if g], 'logos': logo_pages, 'no_logo': no_logo,
-            'missing_pages': missing_pages}
+            'missing_pages': missing_pages, 'bulk': bulk}
 
 
 def stitch(project_dir, label_map, courier_pdfs, output_path, manual=None, add_unmatched=True, logos=None, layers=None,

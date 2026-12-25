@@ -33,7 +33,7 @@ from openpyxl.utils.cell import column_index_from_string
 from engine.packing_labels.packing_label_generator import (extract_rich_value_images, _floating_image_cell, _issue, _row_ranges, _norm,
                                                             with_stores,
                                      is_install_flag, PackCheckError, ADDRESS_FIELDS, _header_field,
-                                     dim_part, dim_unit, join_dimensions, DIMENSION_WORDS, ARTWORK_WORDS)
+                                     dim_part, dim_unit, join_dimensions, DIMENSION_WORDS, ARTWORK_WORDS, bulk_pack_reader)
 from engine.courier.courier_import import (detect_import_columns, detect_pack_columns, apply_choices, _merged_spans, _header_cells,
                             NO_PACK, TOTAL_ROW)
 from engine.courier.courier_export import attn_text
@@ -339,6 +339,8 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
             last_row -= 1
     first_row = plugin.get('first_row') if plugin and plugin.get('first_row') else header_row + 1
     store_rows = [r for r in range(first_row, last_row + 1) if val(r, store_col)]
+    # The Bulk packs column: the stores whose packs go together on one pallet (courier_export.mark_pallets)
+    bulk_at = bulk_pack_reader(ws, cols['bulk_pack']) if 'bulk_pack' in cols else (lambda row: None)
     totals_row = next((r for r in range(last_row + 1, min(ws.max_row, last_row + 3) + 1)
                        if TOTAL_ROW.match(val(r, store_col))), None)
 
@@ -568,6 +570,7 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
                 'address_1': parts.get('address_1', ''), 'address_2': line2,
                 **{k: parts.get(k, '') for k in ('suburb', 'state', 'postcode', 'country')},
                 'region': val(r, cols['region']) if 'region' in cols else '',  # the state's other name (pick_state)
+                'bulk': bulk_at(r),  # the bulk pack (pallet) the store's Bulk packs cell puts it in
                 'pack_no': p['order'], 'pack_name': p['name'], 'pack_columns': len(p['items']), 'pack_code': code, 'sub_codes': subs,
                 'code_cells': code_cells, 'code_source': p['code_source'], 'serial': serial, 'store_no': number,
                 'tab_no': tab_no, 'tab_name': ws.title, 'excel_rows': [r], 'items': items,

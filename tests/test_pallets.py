@@ -1,6 +1,7 @@
-"""Pallets: packs going to one address for different people (receivers or Attn names) put on one pallet, booked
-outside the courier CSV (courier_export.mark_pallets). Grouped in the preview; each label's courier box then shows the
-pallet's colour, 'PALLET 1' and 'BOX 3 OF 6' (boxes are counted: a '2 x' pack is two)."""
+"""Pallets (bulk packs): packs going to one address for different people (receivers or Attn names) put on one pallet,
+which is one courier CSV entry of its own (courier_export.mark_pallets, bulk_entries). Grouped in the preview; each
+label's courier box then shows the pallet's colour, 'PALLET 1' and 'PACK 3 OF 5' (packs are counted: a '2 x' pack is
+one, with one label and no BOX watermark). The Bulk packs column of the file: tests/test_bulk_packs.py."""
 import os
 import sys
 
@@ -8,7 +9,7 @@ import pymupdf as fitz
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from engine.addresses.collectors import PALETTE, PALLET_PALETTE, RESERVED, pallet_colour  # noqa: E402
-from engine.courier.courier_export import build_consignments, sendable, pallet_summary  # noqa: E402
+from engine.courier.courier_export import build_consignments, sendable, pallet_summary, bulk_entries  # noqa: E402
 from engine.packing_labels.packing_label_generator import generate_packing_labels  # noqa: E402
 from engine.packing_labels.label_stitcher import packing_slots  # noqa: E402
 
@@ -40,7 +41,7 @@ def test_a_pallet_is_offered_only_for_one_address_with_several_people():
     other = next(c for c in cons if c['destination']['line1'] == '99 Beach Road')
     assert hall['pallet_set'] and other['pallet_set'] is None  # one person at Beach Road: nothing to group
     assert {p['receiver'] for p in hall['pallet_set']['people']} == {'King Living Bondi', 'John Smith'}
-    assert hall['pallet_set']['boxes'] == 6 and all(c['pallet'] is None for c in cons)  # nothing grouped until clicked
+    assert hall['pallet_set']['packs'] == 5 and all(c['pallet'] is None for c in cons)  # nothing grouped until clicked
     # One person at one address: no pallet; the same receiver with two Attn names is two people
     alone, _, _ = build_consignments({'a': _group('Store', '1 Main St', 2), 'b': _group('Store', '1 Main St', 3)})
     assert alone[0]['pallet_set'] is None
@@ -59,35 +60,49 @@ def test_the_same_address_written_slightly_differently_is_one_set_another_addres
     assert by['14 Hall Street']['pallet_set'] is None  # another street number: another place
 
 
-def test_a_grouped_pallet_leaves_the_courier_csv_and_counts_boxes():
+def test_a_grouped_pallet_is_one_courier_csv_entry_and_counts_packs():
     (cons, cartons, _), _ = _grouped(_job())
     csv_cons, csv_cartons = sendable(cons, cartons)
-    assert [c['destination']['line1'] for c in csv_cons] == ['99 Beach Road'] and len(csv_cartons) == 1
+    assert [c['destination']['line1'] for c in csv_cons] == ['99 Beach Road'] and len(csv_cartons) == 1  # its packs: no rows
+    bulk_cons, bulk_cartons = bulk_entries(cons)
+    assert len(bulk_cartons) == 1 and bulk_cartons[0]['item_reference'] == 'PALLET 1 - King Living Bondi'
+    assert bulk_cons[0]['destination']['line1'] == '12 Hall Street' and bulk_cons[0]['number'] == 1  # #1's address
     on = [x for x in cartons if x['pallet']]
-    # 2 packs + 3 packs, one of them 2 x OB250150150: 6 boxes on the pallet, numbered in label order; the '2 x'
-    # pack starts at 4 and takes 4 and 5
+    # 2 packs + 3 packs, one of them 2 x OB250150150: 5 packs on the pallet, numbered in label order; the '2 x' is one
     assert [(x['pallet']['name'], x['pallet']['x'], x['pallet']['boxes'], x['pallet']['n']) for x in on] == \
-           [('PALLET 1', 1, 1, 6), ('PALLET 1', 2, 1, 6), ('PALLET 1', 3, 1, 6), ('PALLET 1', 4, 2, 6), ('PALLET 1', 6, 1, 6)]
+           [('PALLET 1', 1, 1, 5), ('PALLET 1', 2, 1, 5), ('PALLET 1', 3, 1, 5), ('PALLET 1', 4, 1, 5), ('PALLET 1', 5, 1, 5)]
     summary = pallet_summary(cons)
-    assert len(summary) == 1 and summary[0]['boxes'] == 6 and summary[0]['rows'] == [2, 3, 4, 5, 6]
+    assert len(summary) == 1 and summary[0]['packs'] == 5 and summary[0]['boxes'] == 6
+    assert summary[0]['rows'] == [2, 3, 4, 5, 6]
     assert summary[0]['where'] == '12 Hall Street, BONDI'
 
 
-def test_labels_show_the_pallet_and_a_two_box_pack_keeps_both_labels_and_its_watermark(tmp_path):
+def test_labels_on_a_pallet_count_packs_and_a_two_box_pack_is_one_label_without_its_watermark(tmp_path):
     groups = _job()
     (cons, cartons, _), _ = _grouped(groups)
     addresses = {x['pack_key']: {'address': '', 'receiver': x['receiver'], 'contact': '', 'sent': not x['pallet'],
                                  'pallet': x['pallet']} for x in cartons}
     pdf = tmp_path / 'labels.pdf'
-    generate_packing_labels(groups, str(pdf), ['job_no', 'qty'], addresses)
+    info = generate_packing_labels(groups, str(pdf), ['job_no', 'qty'], addresses)
     pages = [p.get_text() for p in fitz.open(pdf)]
-    assert len(pages) == 7  # 6 packs, the '2 x' one two labels
+    assert len(pages) == 6 and len(info['copies']['b2']) == 1  # 6 packs, one label each: the '2 x' one too, on the pallet
     on_pallet = [t for t in pages if 'PALLET 1' in t]
-    assert len(on_pallet) == 6
-    # Every box its own number: the '2 x' pack's two labels are 4 and 5 of 6
-    assert [next(n for n in range(1, 7) if f'BOX {n} OF 6' in t) for t in on_pallet] == [1, 2, 3, 4, 5, 6]
-    assert sum('BOX 1 OF 2' in t or 'BOX 2 OF 2' in t for t in pages) == 2  # its watermark, as before
+    assert len(on_pallet) == 5
+    assert [next(n for n in range(1, 6) if f'PACK {n} OF 5' in t) for t in on_pallet] == [1, 2, 3, 4, 5]
+    assert not any('BOX 1 OF 2' in t or 'BOX 2 OF 2' in t for t in pages)  # no watermark, no box chip on the pallet
     assert not any('PALLET' in t for t in pages if 'Other Store' in t)
+
+
+def test_a_two_box_pack_not_on_a_pallet_keeps_both_labels_and_its_watermark(tmp_path):
+    groups = _job()
+    cons, cartons, _ = build_consignments(groups)  # nothing on a pallet: each box gets its own courier label
+    addresses = {x['pack_key']: {'address': '', 'receiver': x['receiver'], 'contact': '', 'sent': True, 'pallet': None}
+                 for x in cartons}
+    pdf = tmp_path / 'labels.pdf'
+    info = generate_packing_labels(groups, str(pdf), ['job_no', 'qty'], addresses)
+    pages = [p.get_text() for p in fitz.open(pdf)]
+    assert len(pages) == 7 and len(info['copies']['b2']) == 2
+    assert sum('BOX 1 OF 2' in t for t in pages) == 1 and sum('BOX 2 OF 2' in t for t in pages) == 1
 
 
 def test_collect_from_warehouse_wins_over_a_pallet():
@@ -128,8 +143,9 @@ def test_the_job_report_lists_pallets_and_never_calls_them_left_out(monkeypatch,
     titles = {s['title']: s['items'] for s in report['sections']}
     assert not titles["Not in the courier CSV - no complete address, no courier label will come"]
     pallets = next(v for k, v in titles.items() if k.startswith("Pallets"))
-    assert pallets == ["PALLET 1 (12 Hall Street, BONDI): 6 boxes - King Living Bondi x2, John Smith x4 - rows 2-6"]
-    assert ("Pallet 1", "6 boxes") in report['facts']
+    assert pallets == ["PALLET 1 (no Packing Spec, no size, 200 kg, Pallet): 5 packs - King Living Bondi x2, John Smith x3"
+                       " - rows 2-6 - to King Living Bondi, 12 Hall Street, BONDI, NSW, 2026 (#1)"]
+    assert ("Pallet 1", "5 packs") in report['facts']
 
 
 def test_the_pallet_box_names_who_the_pack_is_for_not_the_address(tmp_path):
@@ -143,8 +159,8 @@ def test_the_pallet_box_names_who_the_pack_is_for_not_the_address(tmp_path):
     generate_packing_labels(groups, str(pdf), ['job_no', 'qty'], addresses)
     box = fitz.Rect(MARGIN, MARGIN, MARGIN + ZONE_A_W, MARGIN + ZONE_A_H)
     panels = [" ".join(p.get_text(clip=box).split()) for p in fitz.open(pdf)]
-    assert panels[0] == "PALLET 1 BOX 1 OF 2 King Living Bondi Attn Sam Lee"
-    assert panels[1] == "PALLET 1 BOX 2 OF 2 John Smith Attn Amy"
+    assert panels[0] == "PALLET 1 PACK 1 OF 2 King Living Bondi Attn Sam Lee"
+    assert panels[1] == "PALLET 1 PACK 2 OF 2 John Smith Attn Amy"
     assert not any('Hall' in t for t in panels)
 
 
@@ -180,7 +196,7 @@ def test_only_the_rows_switched_on_go_on_the_pallet():
     cons, cartons, _ = build_consignments(groups, {john['id']: {'pallet': True}})
     on = [c['destination']['receiver'] for c in cons if c['pallet']]
     assert on == ['John Smith']
-    assert [(x['pallet']['x'], x['pallet']['n']) for x in cartons if x['pallet']] == [(1, 4), (2, 4), (4, 4)]  # 1 + 2 x + 1
+    assert [(x['pallet']['x'], x['pallet']['n']) for x in cartons if x['pallet']] == [(1, 3), (2, 3), (3, 3)]  # packs
     sent, _ = sendable(cons, cartons)
     assert sorted(c['destination']['receiver'] for c in sent) == ['King Living Bondi', 'Other Store']
 
@@ -225,7 +241,7 @@ def test_rows_of_the_users_choice_share_a_pallet_by_its_token_at_any_address():
     # Numbered by their lowest consignment number: King Living Bondi (#1) is PALLET 1
     assert by['King Living Bondi']['pallet']['name'] == 'PALLET 1' and by['John Smith']['pallet']['name'] == 'PALLET 2'
     summary = pallet_summary(cons)
-    assert [(p['name'], p['boxes'], p['mixed']) for p in summary] == [('PALLET 1', 2, False), ('PALLET 2', 5, True)]
+    assert [(p['name'], p['packs'], p['mixed']) for p in summary] == [('PALLET 1', 2, False), ('PALLET 2', 4, True)]
 
 
 def test_the_report_warns_when_a_pallet_holds_different_addresses(monkeypatch, tmp_path):

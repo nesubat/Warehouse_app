@@ -52,7 +52,7 @@ import secrets
 from engine.courier.courier_export import (collect_summary, pallet_summary, unique_codes, build_consignments, detect_series, write_label_map, one_line, DEFAULT_FIXED,
                             write_courier_csv, open360_item_references, clean_export, load_export_defaults,
                             save_export_defaults, EXPORT_DEFAULTS, open360_items, write_open360_csv,
-                            source_destinations, sendable, fill_store_names,
+                            source_destinations, sendable, fill_store_names, bulk_entries, bulk_item_references,
                             EDITABLE_FIELDS, load_service_usage, service_options, record_service_usage,
                             write_csv_recipe, csv_from_recipe, RECIPE_SUFFIX, CSV_KINDS)
 from engine.courier.courier_services import ServiceStore, ServiceError, LOGO_MAX_BYTES, LOGO_DIR_NAME, LEGACY_LOGO_DIR_NAME, REGION_FILTERS
@@ -615,7 +615,8 @@ def _generation_report(job, project, shipment_reference, courier_warnings,
     """The job report on page 1 of the packing labels: job number, project, and what needs a look while preparing
     labels (draw_report_pages). Read before Generate saves the new addresses to the address book. collect:
     _collect_lines(), the packs collected rather than sent (counted on their own, not as left out). pallets:
-    pallet_summary(), the packs on a pallet, booked outside the courier CSV (also not left out).
+    pallet_summary(), the bulk packs: one courier CSV entry each, their packs with no courier label of their own (not
+    left out either).
     The spreadsheet's own checks aren't listed here: a job can have hundreds (one per merged address) and each is
     already on its pack's audit page, by row and store, and in the preview's To check."""
     def receiver(c):
@@ -648,11 +649,14 @@ def _generation_report(job, project, shipment_reference, courier_warnings,
          'level': 'info', 'items': [f"{who} x{len(refs)}" for who, refs in by_installer.items()]},
         {'title': "Collected, not sent - no courier label by design", 'level': 'info',
          'items': [line['text'] + (f" ({line['detail']})" if line['detail'] else '') for line in collect]},
-        {'title': "Pallets - no courier CSV entry by design, book each pallet separately", 'level': 'info',
-         'items': [f"{p['name']} ({p['where']}): {p['boxes']} box{'es' if p['boxes'] != 1 else ''} - "
-                   + ", ".join(f"{q['receiver']}{' (Attn ' + q['contact'] + ')' if q['contact'] else ''} x{q['boxes']}"
+        {'title': "Pallets (bulk packs) - one courier CSV entry each, stuck on the pallet; its packs get no courier label",
+         'level': 'info',
+         'items': [f"{p['name']}{' (' + _bulk_facts(p) + ')' if _bulk_facts(p) else ''}: {p['packs']} pack{'s' if p['packs'] != 1 else ''} - "
+                   + ", ".join(f"{q['receiver']}{' (Attn ' + q['contact'] + ')' if q['contact'] else ''} x{q['packs']}"
                                for q in p['people'])
                    + (f" - rows {_row_ranges(p['rows'])}" if p['rows'] else '')
+                   + (f" - to {p['destination']['receiver']}, {one_line(p['destination'])} (#{p['goes_to']})" if p.get('destination')
+                      else " - NO COMPLETE ADDRESS: not in the courier CSV")
                    + (f" - DIFFERENT ADDRESSES on this pallet, check where it goes: {' / '.join(p['addresses'])}"
                       if p.get('mixed') else '') for p in pallets]},
     ]
@@ -666,12 +670,27 @@ def _generation_report(job, project, shipment_reference, courier_warnings,
     for line in collect:  # 'Kyle to collect: 6 labels'
         who, count = line['text'].rsplit(': ', 1)
         facts.insert(2, (who, count.split()[0]))
-    for p in reversed(pallets):  # 'Pallet 1: 6 boxes'
-        facts.insert(2, (p['name'].title(), f"{p['boxes']} box{'es' if p['boxes'] != 1 else ''}"))
+    for p in reversed(pallets):  # 'Pallet 1: 6 packs'
+        facts.insert(2, (p['name'].title(), f"{p['packs']} pack{'s' if p['packs'] != 1 else ''}"))
     if left_out:
         facts.insert(2, ("Not in courier CSV", len(left_out), 'bad'))
     return {'title': "Packing Labels Only", 'job': job, 'project': project,
             'when': "Generated " + datetime.now().strftime("%d/%m/%Y %H:%M"), 'facts': facts, 'sections': sections}
+
+
+def _bulk_facts(p):
+    """A bulk pack's courier CSV entry in a few words: 'Pallet2601260500, 26 × 126 × 50 cm, 200 kg, Pallet'."""
+    size = " × ".join(f"{v:g}" for v in p['size_cm']) + " cm" if p.get('size_cm') else "no size"
+    return ", ".join(x for x in (p.get('spec') or 'no Packing Spec', size, f"{p['weight_kg']:g} kg", p.get('item_type')) if x)
+
+
+def _pallet_specs(form):
+    """The bulk packs' Packing Specs typed in the preview: {pallet token: spec}, from a hidden JSON field."""
+    try:
+        data = json.loads(form.get('pallet_specs') or '{}')
+    except ValueError:
+        return {}
+    return {str(k): str(v).strip() for k, v in data.items() if str(v or '').strip()} if isinstance(data, dict) else {}
 
 
 def _label_maps(folder):
@@ -2295,9 +2314,12 @@ def _import_item_refs(cartons, groups):
         x['item_reference'] = f"{x['ref_code']} {x['store']}".strip()
 
 
-def _import_csvs(project_dir, reference, project, csv_formats, cartons, consignments, fixed, form, log):
+def _import_csvs(project_dir, reference, project, csv_formats, cartons, consignments, fixed, form, log, bulk=None):
     """Courier Import's Generate: the courier CSVs chosen, with each pack's T<tab>P<pack> as its Item Reference
-    (Open360's Item Reference, OpenFreight's Reference). Returns the file names."""
+    (Open360's Item Reference, OpenFreight's Reference). bulk: bulk_entries(), one row per pallet after the packs'
+    ('PALLET 1 - Rebel Miranda'). Returns the file names."""
+    bulk_cons, bulk_cartons = bulk or ([], [])
+    cartons, consignments = list(cartons) + list(bulk_cartons), list(consignments) + list(bulk_cons)
     base_name = f"{reference} - {project}" if reference else project
     refs = [(x['item_reference'], x['item_reference']) for x in cartons]
     items = open360_items(cartons, consignments)
@@ -2407,7 +2429,7 @@ app.add_template_filter(group_issues, 'group_issues')
 # Courier checks shown in the To check list in their own way: per packing spec with a link, and per row
 SPEC_WARNINGS = ("No size saved for packing spec", "Couldn't read the size from")
 # Courier checks that mean the courier can't take a consignment as it is: listed with the major problems
-MAJOR_COURIER_WARNINGS = ("No store / receiver name and no address", "No receiver name for", "Consignment ")
+MAJOR_COURIER_WARNINGS = ("No store / receiver name and no address", "No receiver name for", "Consignment ", "Bulk pack ")
 
 
 def _unfixed_preview_problems(consignments, refs):
@@ -3908,8 +3930,10 @@ def _distribution_page(mode):
             fixed = {**DEFAULT_FIXED, 'service_code': most_used,
                      **{k: request.form[k] for k in ('who_pays', 'charge_account', 'service_code', 'reference') if k in request.form}}
             weights = _carton_weights(request.form)
+            pallet_specs = _pallet_specs(request.form)  # the bulk packs' Packing Specs typed in their boxes
             consignments, cartons, courier_warnings = build_consignments(combined, edits, fixed['service_code'],
-                                                                         SPEC_STORE.resolver(), weights, _verified_place)
+                                                                         SPEC_STORE.resolver(), weights, _verified_place,
+                                                                         pallet_specs)
             if courier_mode:
                 _import_item_refs(cartons, combined)
             elif horizontal_mode:  # each item card named as its packing label prints it ('145T2P1. Rebel Karrinyup')
@@ -3971,6 +3995,9 @@ def _distribution_page(mode):
                 'collected': sum(1 for c in consignments if c['collection']['on']),
                 # Pallets (mark_pallets): the colours the page gives pallet 1, 2 … as they're grouped
                 'pallet_palette': PALLET_PALETTE,
+                # The bulk packs (pallets) as they stand: each one courier CSV entry, shown with what goes in it
+                'pallets': pallet_summary(consignments),
+                'pallet_specs_json': json.dumps(pallet_specs),
                 'weights_json': json.dumps(weights),
                 'spec_gaps': any(x['spec_kind'] in ('unknown', 'incomplete') for x in cartons),
                 'unverified': sum(c['book'] == 'unverified' for c in consignments),
@@ -4081,17 +4108,25 @@ def _distribution_page(mode):
             edits, _ = _postcode_fills(combined_pack_groups, _consignment_edits(request.form), log)
             consignments, cartons, courier_warnings = build_consignments(combined_pack_groups, edits,
                                                                          fixed['service_code'], SPEC_STORE.resolver(),
-                                                                         _carton_weights(request.form), _verified_place)
+                                                                         _carton_weights(request.form), _verified_place,
+                                                                         _pallet_specs(request.form))
             if courier_mode:
                 _import_item_refs(cartons, combined_pack_groups)
             all_consignments, all_cartons = consignments, cartons
             consignments, cartons = sendable(consignments, cartons)  # still no address: left out of the CSV
-            log.info("  %d packing labels; %d cartons in %d consignments go in the courier CSV, %d left out (no complete address)",
-                          len(all_cartons), len(cartons), len(consignments), len(all_cartons) - len(cartons))
+            # Each pallet (bulk pack) is one courier CSV entry of its own, after the packs' rows; its packs have none
+            bulk_cons, bulk_cartons = bulk_entries(all_consignments)
+            log.info("  %d packing labels; %d cartons in %d consignments go in the courier CSV, %d bulk pack(s), %d pack(s) "
+                     "not in it (on a pallet, collected, or no complete address)",
+                     len(all_cartons), len(cartons), len(consignments), len(bulk_cartons), len(all_cartons) - len(cartons))
+            for x in bulk_cartons:
+                log.info("    bulk pack %s: %s, %s kg, to #%s %s", x['bulk'], x['packing_spec'], x['weight_kg'],
+                         x['consignment'], x['store'])
             for x in all_cartons:
                 if x not in cartons:
-                    log.info("    left out: %s (%s)", x['item_reference'], x.get('packing_spec', ''))
-            unknown = sorted({c['service_code_used'] for c in consignments} - SERVICE_STORE.codes())
+                    log.info("    not in the CSV: %s (%s)%s", x['item_reference'], x.get('packing_spec', ''),
+                             f" - on {x['pallet']['name']}" if x.get('pallet') else '')
+            unknown = sorted({c['service_code_used'] for c in consignments + bulk_cons} - SERVICE_STORE.codes())
             if unknown:
                 raise ValueError(f"Unknown service code {', '.join(repr(u) for u in unknown)}. Pick a service from the list.")
 
@@ -4125,7 +4160,7 @@ def _distribution_page(mode):
 
             if courier_mode:
                 csv_files = _import_csvs(project_dir, reference, safe_project_name, csv_formats, cartons, consignments,
-                                         fixed, request.form, log)
+                                         fixed, request.form, log, (bulk_cons, bulk_cartons))
                 output_files = csv_files
             else:
                 # 5. Generate the PDF with Custom Layout
@@ -4215,7 +4250,13 @@ def _distribution_page(mode):
                                     for x, code in zip(cartons, codes)]
                 else:
                     open360_refs = open360_item_references(items)
-                ref_of = {x['item_reference']: r[0] for x, r in zip(cartons, open360_refs)}
+                # The bulk packs' rows after the packs': 'PALLET1QWXK Rebel Miranda', a code no pack has, which Stitch
+                # Labels knows as a pallet's courier label and sets aside
+                bulk_refs = bulk_item_references(bulk_cartons, [r[1] for r in open360_refs])
+                items += open360_items(bulk_cartons, bulk_cons)
+                open360_refs = open360_refs + bulk_refs
+                csv_cartons, csv_consignments = cartons + bulk_cartons, consignments + bulk_cons
+                ref_of = {x['item_reference']: r[0] for x, r in zip(csv_cartons, open360_refs)}
                 csv_files = []
                 export, export_problems = clean_export(_export_values(request.form))
                 if 'open360' in csv_formats:
@@ -4227,26 +4268,27 @@ def _distribution_page(mode):
                 if 'openfreight' in csv_formats:
                     openfreight_name = unused_name(project_dir, f"{base_name} - OpenFreight.csv")
                     with app_log.step(log, f"  OpenFreight CSV {openfreight_name}"):
-                        write_courier_csv(os.path.join(project_dir, openfreight_name), cartons, consignments, reference, fixed,
-                                          item_refs=ref_of, export=export)
+                        write_courier_csv(os.path.join(project_dir, openfreight_name), csv_cartons, csv_consignments, reference,
+                                          fixed, item_refs=ref_of, export=export)
                         abroad = sum(1 for c in consignments if (c['destination'].get('country') or 'AU').upper() != 'AU')
                         if abroad:
                             log.info("    export details on %d consignment(s) outside Australia: %s", abroad, export)
                     csv_files.append(openfreight_name)
-                for x, r in zip(cartons, open360_refs):
+                for x, r in zip(csv_cartons, open360_refs):
                     log.debug("    %s -> %s", x['item_reference'], r)
                 # What both CSVs are made from, so the other one can be made later from the dashboard
                 write_csv_recipe(os.path.join(project_dir, unused_name(project_dir, base_name + RECIPE_SUFFIX)), base_name,
-                                 reference, shipment_reference, fixed, export, cartons, consignments, items, open360_refs,
-                                 ref_of, {k: n for k, n in zip([f for f in CSV_FORMATS if f in csv_formats], csv_files)})
+                                 reference, shipment_reference, fixed, export, csv_cartons, csv_consignments, items,
+                                 open360_refs, ref_of,
+                                 {k: n for k, n in zip([f for f in CSV_FORMATS if f in csv_formats], csv_files)})
                 left_out = [x for x in all_cartons if x not in cartons]
-                write_label_map(os.path.join(project_dir, map_name), cartons, consignments, reference,
+                write_label_map(os.path.join(project_dir, map_name), cartons, csv_consignments, reference,
                                 output_pdf_name, csv_files[0], page_info, left_out, sender,
                                 {'file': csv_files[0] if 'open360' in csv_formats else None, 'shipment_reference': shipment_reference,
-                                 'item_references': {x['item_reference']: r for x, r in zip(cartons, open360_refs)},
+                                 'item_references': {x['item_reference']: r for x, r in zip(csv_cartons, open360_refs)},
                                  'csv_files': csv_files},
                                 {'name': safe_project_name, 'generated': time_stamp, 'report': report,
-                                 'report_pages': page_info.get('report_pages', 0)})
+                                 'report_pages': page_info.get('report_pages', 0)}, bulk_cartons)
                 log.info("  label map %s", map_name)
                 output_files = [output_pdf_name] + csv_files
                 if horizontal_mode and not signature_used and not into:
@@ -4268,10 +4310,10 @@ def _distribution_page(mode):
                                   output_files + ([map_name] if not courier_mode else []) + ([] if into else [filename]),
                                   **({} if courier_mode else {'layout': 'horizontal' if horizontal_mode else 'vertical',
                                                               'from_final_file': bool(into)}))
-            record_service_usage(SERVICE_USAGE_FILE, consignments, SERVICE_STORE.codes())
+            record_service_usage(SERVICE_USAGE_FILE, consignments + bulk_cons, SERVICE_STORE.codes())
             try:
-                ADDRESS_BOOK.record_used([(c['destination'], [x['source_id'] for x in c['cartons']]) for c in consignments])
-                log_book.info("Address book: %d consignment address(es) saved / marked used", len(consignments))
+                ADDRESS_BOOK.record_used([(c['destination'], [x['source_id'] for x in c['cartons']]) for c in consignments + bulk_cons])
+                log_book.info("Address book: %d consignment address(es) saved / marked used", len(consignments) + len(bulk_cons))
                 # Kept as is in the preview despite the official data: the book remembers, so it isn't flagged again
                 edits = _consignment_edits(request.form)
                 kept = [c for c in consignments if isinstance(edits.get(c['id'], {}).get('ref_keep'), dict)
@@ -4289,7 +4331,7 @@ def _distribution_page(mode):
             log.info("Generate done in %.2fs: %s", time.perf_counter() - started, final_folder_name)
             # Collected or on a pallet: left out of the CSV by design
             left_out = [x for x in all_cartons if x not in cartons and not x.get('collect') and not x.get('pallet')]
-            summary = {'items': len(cartons), 'consignments': len(consignments), 'left_out': [
+            summary = {'items': len(cartons) + len(bulk_cartons), 'consignments': len(consignments) + len(bulk_cons), 'left_out': [
                 f"{x['item_reference']} ({x['packing_spec']}) - {x['store']}" for x in left_out]} if courier_mode else None
             # Job numbers in more than one pack (horizontal files): warned about on the Blueprint Previews, and again here
             shared = _shared_jobs([{'sheet_name': t, 'blueprint': blueprints.get(t)} for t in selected_tabs], log) \

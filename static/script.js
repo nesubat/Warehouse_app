@@ -1323,11 +1323,18 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    // Pallets (section 32): Group as pallet / Ungroup put 'pallet' in each consignment's edit
+    // Pallets (section 32): the rows' Pallet switches and pickers put 'pallet' in each consignment's edit. A row in a
+    // Bulk packs cell of the file (data-bulk, its token) is on that pallet until its edit says otherwise: false takes
+    // it off (courier_export.pallet_token)
+    const fileToken = new Map(rows.map((r) => [r.dataset.id, r.dataset.bulk || '']));
     attachPallets({
-        token: (id) => (edits[id] && edits[id].pallet) || null,
+        token: (id) => (edits[id] && 'pallet' in edits[id] ? edits[id].pallet || null : fileToken.get(id) || null),
+        home: (id) => fileToken.get(id) || null,
         set(id, token) {
-            if (token) editOf(id).pallet = token; else if (edits[id]) delete edits[id].pallet;
+            const file = fileToken.get(id);
+            if (token && token !== file) editOf(id).pallet = token;
+            else if (!token && file) editOf(id).pallet = false;
+            else if (edits[id]) delete edits[id].pallet;
             tidy(id);
         },
     });
@@ -2007,6 +2014,28 @@ document.addEventListener('DOMContentLoaded', function () {
             field.value = JSON.stringify(weights);
         });
         // Enter inside the weight box must not submit the whole page
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+    });
+});
+
+// A bulk pack's Packing Spec typed in its card (Bulk packs, above the consignments) is kept in the hidden #pallet-specs
+// field ({pallet token: spec}) and sent with Update Previews and Generate (courier_export.mark_pallets): its size and
+// item type follow on the next Update Previews. The file's own spec, or nothing typed, needs no entry.
+document.addEventListener('DOMContentLoaded', function () {
+    const field = document.getElementById('pallet-specs');
+    if (!field) return;
+    let specs = {};
+    try { specs = JSON.parse(field.value || '{}') || {}; } catch (e) { specs = {}; }
+    document.querySelectorAll('.pl-bulk-spec').forEach((input) => {
+        input.addEventListener('change', () => {
+            const value = input.value.trim();
+            if (value && value !== input.dataset.default) specs[input.dataset.token] = value;
+            else delete specs[input.dataset.token];
+            if (!value) input.value = input.dataset.default || '';
+            field.value = JSON.stringify(specs);
+            const stale = document.getElementById('pl-bulk-stale');
+            if (stale) stale.hidden = false;
+        });
         input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
     });
 });
@@ -4726,11 +4755,13 @@ document.addEventListener('DOMContentLoaded', function () {
 // Every row has a Pallet switch. On, a picker beside it says which pallet it's on: another pallet moves it there, New
 // pallet starts one. The rows on one pallet share a token in their edits ('pallet': the id of the row that started it;
 // courier_export.pallet_token), so a pallet can hold any rows, at any address (a note says so when they differ).
-// Several people at one address are kept together under a banner suggesting a pallet: Combine to make pallets / Split all. The
-// server leaves pallets out of the courier CSV and draws their labels; here they're numbered as Generate numbers them
-// (by their lowest consignment number), each in its colour of collectors.PALLET_PALETTE, so the colour seen is the one
-// printed. A consignment collected from the warehouse is never on a pallet.
-function attachPallets({ token, set }) {
+// Several people at one address are kept together under a banner suggesting a pallet: Combine to make pallets / Split all.
+// Rows in one Bulk packs cell of the file start on that cell's pallet (data-bulk). Each pallet is one courier CSV entry
+// of its own (its card under Bulk packs, made on Update Previews: a note asks for one when the pallets change here) and
+// its packs have none; here they're numbered as Generate numbers them (by their lowest consignment number), each in its
+// colour of collectors.PALLET_PALETTE, so the colour seen is the one printed. A consignment collected from the
+// warehouse is never on a pallet.
+function attachPallets({ token, set, home = () => null }) {
     const rows = [...document.querySelectorAll('.pl-con-row')].filter((r) => r.querySelector('.pl-pallet-switch'));
     if (!rows.length) return;
     const bars = [...document.querySelectorAll('.pl-pallet-row')];
@@ -4739,8 +4770,10 @@ function attachPallets({ token, set }) {
     const collected = (row) => { const box = row.querySelector('.pl-collect-check'); return !!(box && box.checked); };
     const tokenOf = (row) => (collected(row) ? null : token(row.dataset.id));
     const number = (row) => parseInt(row.dataset.number, 10) || 0;
-    // Boxes, not packs: a '2 x' pack is two (its consignment's packages)
-    const boxes = (list) => list.reduce((n, r) => n + (parseInt(r.dataset.boxes, 10) || 0), 0);
+    // Packs, not boxes: a '2 x' pack is one (on a pallet it has one label)
+    const packs = (list) => list.reduce((n, r) => n + (parseInt(r.dataset.packs, 10) || 0), 0);
+    const stale = document.getElementById('pl-bulk-stale');
+    let painted = null;  // the pallets as Update Previews made them: the Bulk packs cards show those
     const setRows = (bar) => rows.filter((r) => r.dataset.palletSet === bar.dataset.set);
     let fresh = 0;
     const newToken = (row) => `${row.dataset.id}#${Date.now().toString(36)}${(fresh += 1)}`;
@@ -4767,6 +4800,9 @@ function attachPallets({ token, set }) {
 
     function paint() {
         const all = pallets();
+        const now = rows.map((r) => tokenOf(r) || '').join('|');
+        if (painted === null) painted = now;
+        else if (stale && now !== painted) stale.hidden = false;
         const of = new Map(all.flatMap((p) => p.rows.map((r) => [r, p])));
         const paintOn = (el, colour) => {
             el.style.setProperty('--pallet-fill', colour ? colour.fill : '');
@@ -4808,7 +4844,7 @@ function attachPallets({ token, set }) {
             paintOn(bar, one && one.colour);
             bar.querySelector('.pl-pallet-name').textContent = names.length ? names.map((p) => p.name).join(' + ') : bar.dataset.title;
             bar.querySelector('.pl-pallet-count').textContent = names.length
-                ? `· ${boxes(onIt)} box${boxes(onIt) === 1 ? '' : 'es'} · ${onIt.length} of ${list.length} people on a pallet` : bar.dataset.count;
+                ? `· ${packs(onIt)} pack${packs(onIt) === 1 ? '' : 's'} · ${onIt.length} of ${list.length} people on a pallet` : bar.dataset.count;
             bar.querySelector('.pl-pallet-ask').hidden = !!names.length;
             bar.querySelector('.pl-pallet-note').hidden = !names.length;
             bar.querySelector('.pl-pallet-note-name').textContent = names.map((p) => p.name).join(' + ');
@@ -4822,9 +4858,10 @@ function attachPallets({ token, set }) {
             if (tokenOf(row)) {
                 set(row.dataset.id, null);
             } else {
-                // Joins its address's pallet when one of its people is on one; else a pallet of its own
+                // Back on its Bulk packs cell's pallet when the file put it on one; else joins its address's pallet when
+                // one of its people is on one; else a pallet of its own
                 const sibling = row.dataset.palletSet && rows.find((r) => r !== row && r.dataset.palletSet === row.dataset.palletSet && tokenOf(r));
-                set(row.dataset.id, sibling ? tokenOf(sibling) : newToken(row));
+                set(row.dataset.id, home(row.dataset.id) || (sibling ? tokenOf(sibling) : newToken(row)));
             }
             paint();
         });

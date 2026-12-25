@@ -1,0 +1,374 @@
+"""Bulk packs from the distribution file: a 'Bulk packs' column whose merged cell over several stores' rows holds the
+bulk pack's own Packing Spec (Pallet1200800500, CS700600300) puts those stores' packs on one pallet. Each pallet is
+one courier CSV entry of its own (its size, weight and item type from that spec; the weight can be changed in the
+preview), never stitched: its courier label goes on the pallet. The packs on it get no CSV row and no courier label;
+their labels say 'PALLET 1' and 'PACK 3 OF 6' (a '2 x' pack is one pack: one label, no BOX watermark). The app still
+suggests a pallet for people at one address left off it, also when the address isn't complete yet.
+
+The sample files here are made up, laid out like the real ones: store rows, address columns (postcode headed 'P/C'),
+a Packing Spec column per pack headed 1, 2, the Bulk packs column, then the item columns under merged pack headers."""
+import csv
+import io
+import json
+import os
+import re
+import sys
+
+import openpyxl
+import pymupdf as fitz
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from engine.courier.courier_export import (build_consignments, bulk_entries, bulk_item_references, open360_items,  # noqa: E402
+                                           pallet_summary, sendable, write_courier_csv, write_open360_csv, CSV_HEADER)
+from engine.courier.courier_import import read_allocation  # noqa: E402
+from engine.packing_labels.horizontal_distribution import read_horizontal  # noqa: E402
+from engine.packing_labels.label_stitcher import find_bulk_code, find_code, packing_slots  # noqa: E402
+from engine.packing_labels.packing_label_generator import _header_field, parse_packing_data  # noqa: E402
+
+TAB = "Running Zones"
+KINGSWAY = ("600 The Kingsway", "Miranda", "NSW", 2228)
+# store, address (street, suburb, state, postcode), pack 1 spec, pack 2 spec, quantities (pack 1: 2 items, pack 2: 2)
+STORES = [
+    ("Sport Hub Miranda", KINGSWAY, "OB1250150150", "2 x OB400150150", [1, 2, 1, 1]),       # row 7  ┐ Bulk packs
+    ("Sport Hub Parramatta", KINGSWAY, "OB1250150150", "x", [1, 1, 0, 0]),                 # row 8  │ H7:H9
+    ("Sport Hub Penrith", KINGSWAY, "x", "CS700600300", [0, 0, 2, 1]),                     # row 9  ┘ Pallet1200800500
+    ("Sport Hub Bondi", ("500 Oxford Street", "Bondi Junction", "NSW", 2022), "OB1250150150", "x", [1, 0, 0, 0]),  # 10: CS700600300
+    ("Sport Hub Erina", KINGSWAY, "OB1250150150", "x", [1, 0, 0, 0]),                      # row 11: Kingsway, left off
+    ("Sport Hub Ballina", ("84 Kerr Street", "Ballina", "NSW", None), "OB1250150150", "x", [1, 0, 0, 0]),  # 12 ┐ no postcode,
+    ("Sport Hub Ballina Fair", ("84 Kerr St", "Ballina", "NSW", None), "OB1250150150", "x", [1, 0, 0, 0]),  # 13 ┘ one street
+    ("Sport Hub Dubbo", ("102 Macquarie Street", "Dubbo", "NSW", 2830), "OB1250150150", "x", [1, 0, 0, 0]),  # 14
+]
+
+
+def build_bulk_file(path, bulk=True):
+    """The horizontal sample: header row 6, job numbers in row 2, the Bulk packs column H (H7:H9 merged, H10 alone)."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = TAB
+    for c, h in enumerate(["Receiver Name", "Address", "Suburb", "STATE", "P/C", "1", "2", "Bulk packs:" if bulk else ""], 1):
+        if h:
+            ws.cell(row=6, column=c, value=h)
+    jobs = ["J900201-01", "J900201-02", "J900201-03", "J900201-04"]
+    for i, job in enumerate(jobs):
+        ws.cell(row=2, column=10 + i, value=job)
+        ws.cell(row=3, column=10 + i, value=f"Item {i + 1}")
+    ws.cell(row=3, column=9, value="Description")
+    ws.cell(row=2, column=9, value="Job Number")
+    ws.cell(row=6, column=10, value="1")
+    ws.merge_cells("J6:K6")
+    ws.cell(row=6, column=12, value="2")
+    ws.merge_cells("L6:M6")
+    for n, (store, (street, suburb, state, postcode), spec1, spec2, qty) in enumerate(STORES):
+        r = 7 + n
+        for c, v in enumerate([store, street, suburb, state, postcode, spec1, spec2], 1):
+            ws.cell(row=r, column=c, value=v)
+        for i, q in enumerate(qty):
+            ws.cell(row=r, column=10 + i, value=q or None)
+    if bulk:
+        ws["H7"] = "Pallet1200800500"
+        ws.merge_cells("H7:H9")
+        ws["H10"] = "CS700600300"
+    wb.save(path)
+    return path
+
+
+@pytest.fixture()
+def bulk_file(tmp_path):
+    return build_bulk_file(tmp_path / "Running zones J900201.xlsx")
+
+
+def groups_of(path):
+    groups, *_ = read_horizontal(str(path), 6, TAB)
+    return groups
+
+
+def by_receiver(cons):
+    return {c['destination']['receiver']: c for c in cons}
+
+
+# ---------- reading the file ----------
+
+def test_the_bulk_packs_and_a_short_postcode_header_are_read():
+    assert _header_field("Bulk packs:") == 'bulk_pack' and _header_field("Bulk pack spec") == 'bulk_pack'
+    assert _header_field("Pallet") == 'bulk_pack'
+    assert _header_field("P/C") == 'postcode' and _header_field("P.C.") == 'postcode'
+    assert _header_field("PC") is None  # could be a piece count
+
+
+def test_a_merged_bulk_packs_cell_is_one_bulk_pack_for_every_store_under_it(bulk_file):
+    groups = groups_of(bulk_file)
+    bulk = {g['store_name']: g['bulk'] for g in groups.values()}
+    pallet = {'id': f"{TAB}!H7", 'spec': "Pallet1200800500", 'cells': "H7:H9"}
+    assert bulk["Sport Hub Miranda"] == bulk["Sport Hub Parramatta"] == bulk["Sport Hub Penrith"] == pallet
+    assert bulk["Sport Hub Bondi"] == {'id': f"{TAB}!H10", 'spec': "CS700600300", 'cells': "H10"}  # a cell of its own
+    assert bulk["Sport Hub Erina"] is None and bulk["Sport Hub Dubbo"] is None
+    # The postcode headed P/C is read, so these addresses are complete
+    assert {g['postcode'] for g in groups.values() if g['store_name'] == "Sport Hub Miranda"} == {"2228"}
+
+
+def test_courier_import_reads_the_bulk_packs_column_too(bulk_file):
+    groups, *_ = read_allocation(str(bulk_file), 6, TAB)
+    bulk = {g['store_name']: (g['bulk'] or {}).get('cells') for g in groups.values()}
+    assert bulk["Sport Hub Penrith"] == "H7:H9" and bulk["Sport Hub Bondi"] == "H10" and bulk["Sport Hub Erina"] is None
+
+
+def test_vertical_files_read_the_bulk_packs_column(tmp_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "VIC"
+    ws.append(["Store Name", "Address", "Suburb", "State", "Postcode", "Packing Spec", "Job Number", "Install", "Qty", "Bulk pack"])
+    rows = [("Store A", "OB600100100", "J1-01"), ("Store A", "OB600100100", "J1-02"),
+            ("Store B", "CS450320150", "J1-01"), ("Store B", "CS450320150", "J1-03"), ("Store C", "OB600100100", "J1-01")]
+    for store, spec, job in rows:
+        ws.append([store, "12 Hall Street", "Bondi", "NSW", 2026, spec, job, "N", 1, None])
+    for rng in ("F2:F3", "F4:F5", "J2:J5"):
+        ws.merge_cells(rng)
+    ws["J2"] = "Pallet1200800500"
+    path = tmp_path / "vertical.xlsx"
+    wb.save(path)
+    groups, *_ = parse_packing_data(str(path), 1, "VIC")
+    bulk = {k: (g['bulk'] or {}).get('cells') for k, g in groups.items()}
+    assert bulk == {'ROW_2_OB600100100': 'J2:J5', 'ROW_4_CS450320150': 'J2:J5', 'ROW_6_OB600100100': None}
+
+
+# ---------- pallets from the file, and the preview's changes ----------
+
+def test_the_file_makes_the_pallets_and_each_is_one_courier_csv_entry(bulk_file):
+    cons, cartons, warnings = build_consignments(groups_of(bulk_file))
+    by = by_receiver(cons)
+    p1 = by["Sport Hub Miranda"]['pallet']
+    assert p1 is by["Sport Hub Parramatta"]['pallet'] is by["Sport Hub Penrith"]['pallet']
+    assert (p1['name'], p1['cells'], p1['spec'], p1['size_cm'], p1['item_type']) == \
+           ("PALLET 1", "H7:H9", "Pallet1200800500", (120, 80, 50), "Pallet")
+    assert by["Sport Hub Bondi"]['pallet']['name'] == "PALLET 2" and by["Sport Hub Bondi"]['pallet']['spec'] == "CS700600300"
+    assert by["Sport Hub Erina"]['pallet'] is None and by["Sport Hub Dubbo"]['pallet'] is None
+    # In the courier CSV: the stores off the pallets, then one entry per pallet; the packs on them have no rows
+    sent, sent_cartons = sendable(cons, cartons)
+    assert sorted(c['destination']['receiver'] for c in sent) == ["Sport Hub Dubbo", "Sport Hub Erina"]
+    bulk_cons, bulk_cartons = bulk_entries(cons)
+    assert [(x['bulk'], x['packing_spec'], x['size_cm'], x['weight_kg'], x['item_type'], x['store']) for x in bulk_cartons] == [
+        ("PALLET 1", "Pallet1200800500", (120, 80, 50), 200, "Pallet", "Sport Hub Miranda"),
+        ("PALLET 2", "CS700600300", (70, 60, 30), 2, "Carton", "Sport Hub Bondi")]
+    assert bulk_cons[0]['destination']['line1'] == "600 The Kingsway" and bulk_cons[0]['number'] == by["Sport Hub Miranda"]['number']
+
+
+def test_the_packs_on_a_pallet_are_counted_in_label_order_and_a_two_box_pack_is_one(bulk_file):
+    cons, cartons, _ = build_consignments(groups_of(bulk_file))
+    on = [(x['store'], x['packing_spec'], x['pallet']['x'], x['pallet']['n']) for x in cartons
+          if x['pallet'] and x['pallet']['name'] == "PALLET 1"]
+    # Pack 1 for Miranda and Parramatta, then pack 2 for Miranda ('2 x': one pack) and Penrith: 4 packs
+    assert [n for *_, n in on] == [4, 4, 4, 4] and [x for _, _, x, _ in on] == [1, 2, 3, 4]
+    assert ("Sport Hub Miranda", "2 x OB400150150", 3, 4) in on
+    summary = pallet_summary(cons)[0]
+    assert (summary['packs'], summary['boxes'], summary['rows']) == (4, 5, [7, 8, 9])
+    assert [m['receiver'] for m in summary['members']] == ["Sport Hub Miranda", "Sport Hub Parramatta", "Sport Hub Penrith"]
+
+
+def test_the_preview_can_take_a_store_off_its_files_pallet_or_move_it(bulk_file):
+    groups = groups_of(bulk_file)
+    cons, _, _ = build_consignments(groups)
+    by = by_receiver(cons)
+    off = {by["Sport Hub Penrith"]['id']: {'pallet': False}, by["Sport Hub Bondi"]['id']: {'pallet': by["Sport Hub Miranda"]['pallet']['token']}}
+    cons, _, warnings = build_consignments(groups, off)
+    by = by_receiver(cons)
+    assert by["Sport Hub Penrith"]['pallet'] is None
+    assert by["Sport Hub Bondi"]['pallet'] is by["Sport Hub Miranda"]['pallet'] and by["Sport Hub Bondi"]['pallet']['mixed']
+    # Off the pallet at the pallet's address: suggested again, by its number
+    line = next(w for w in warnings if w.startswith("Same address as PALLET 1"))
+    assert f"#{by['Sport Hub Penrith']['number']} Sport Hub Penrith" in line
+    assert any(w.startswith("Bulk pack PALLET 1 holds different addresses") for w in warnings)
+
+
+def test_a_store_at_a_pallets_address_but_not_in_its_cell_is_suggested(bulk_file):
+    cons, _, warnings = build_consignments(groups_of(bulk_file))
+    by = by_receiver(cons)
+    erina = by["Sport Hub Erina"]
+    assert erina['pallet'] is None and erina['pallet_set'] is by["Sport Hub Miranda"]['pallet_set']  # under its banner
+    line = next(w for w in warnings if w.startswith("Same address as PALLET 1, not on it"))
+    assert f"#{erina['number']} Sport Hub Erina" in line and "600 The Kingsway" in line
+
+
+def test_an_address_without_a_postcode_still_gets_its_neighbours_suggested(bulk_file):
+    cons, _, warnings = build_consignments(groups_of(bulk_file))
+    by = by_receiver(cons)
+    a, b = by["Sport Hub Ballina"], by["Sport Hub Ballina Fair"]
+    assert a['no_address'] and b['no_address']  # no postcode yet
+    assert a['pallet_set'] and a['pallet_set'] is b['pallet_set']  # '84 Kerr Street' / '84 Kerr St': one place
+    assert any(w.startswith("Same address, not on a pallet") and f"#{a['number']}" in w for w in warnings)
+    # A suburb alone isn't an address to suggest by
+    lone = {k: {**g, 'address_1': ''} for k, g in groups_of(bulk_file).items()}
+    cons, _, _ = build_consignments(lone)
+    assert by_receiver(cons)["Sport Hub Ballina"]['pallet_set'] is None
+
+
+def test_a_pallet_with_no_complete_address_has_no_courier_entry_and_says_so(bulk_file):
+    groups = groups_of(bulk_file)
+    cons, _, _ = build_consignments(groups)
+    by = by_receiver(cons)
+    token = "made-here"
+    edits = {by["Sport Hub Ballina"]['id']: {'pallet': token}, by["Sport Hub Ballina Fair"]['id']: {'pallet': token}}
+    cons, _, warnings = build_consignments(groups, edits)
+    pallet = by_receiver(cons)["Sport Hub Ballina"]['pallet']
+    assert pallet['goes_to'] is None and pallet['spec'] == '' and pallet['weight_kg'] == 200  # the page's pallet weight
+    assert all(x['bulk'] != pallet['name'] for x in bulk_entries(cons)[1])
+    assert any(w.startswith(f"Bulk pack {pallet['name']} has no complete address") for w in warnings)
+
+
+def test_the_bulk_packs_weight_and_spec_typed_in_the_preview_go_in_the_csv(bulk_file):
+    groups = groups_of(bulk_file)
+    cons, _, _ = build_consignments(groups)
+    token = by_receiver(cons)["Sport Hub Miranda"]['pallet']['token']
+    cons, _, _ = build_consignments(groups, weights={f"pallet:{token}": "350"}, pallet_specs={token: "Pallet1000800600"})
+    p = by_receiver(cons)["Sport Hub Miranda"]['pallet']
+    assert (p['spec'], p['spec_from'], p['size_cm'], p['weight_kg'], p['weight_default']) == \
+           ("Pallet1000800600", "preview", (100, 80, 60), 350, 200)
+
+
+def test_the_courier_csvs_have_one_row_per_pallet_after_the_packs(bulk_file, tmp_path):
+    cons, cartons, _ = build_consignments(groups_of(bulk_file), weights={})
+    sent, sent_cartons = sendable(cons, cartons)
+    bulk_cons, bulk_cartons = bulk_entries(cons)
+    refs = [(f"{n:02d}T1QWX{chr(65 + n)} {x['store']}", f"{n:02d}T1QWX{chr(65 + n)}") for n, x in enumerate(sent_cartons)]
+    bulk_refs = bulk_item_references(bulk_cartons, [code for _, code in refs])
+    assert [re.match(r"PALLET\d[A-Z]{4} ", ref) is not None for ref, _ in bulk_refs] == [True, True]
+    assert not {code[-4:] for _, code in bulk_refs} & {code[-4:] for _, code in refs}  # never a pack's code
+    items = open360_items(sent_cartons, sent) + open360_items(bulk_cartons, bulk_cons)
+    write_open360_csv(str(tmp_path / "o360.csv"), items, "J900201", item_refs=refs + bulk_refs)
+    # Open360's own header has spaces in front of a few names (' Receiver Address Line1'): read without them
+    rows = [{k.strip(): v for k, v in r.items()} for r in csv.DictReader(open(tmp_path / "o360.csv", encoding="utf-8"))]
+    assert [r["Receiver Name"] for r in rows] == [x['store'] for x in sent_cartons] + ["Sport Hub Miranda", "Sport Hub Bondi"]
+    pallet = rows[-2]
+    assert (pallet["Item Quantity"], pallet["Item Weight"], pallet["Item Length"], pallet["Item Width"], pallet["Item Height"],
+            pallet["Item Type"], pallet["Item Description"], pallet["Total Weight"]) == \
+           ("1", "200", "120", "80", "50", "Pallet", "Pallet1200800500", "200")
+    assert pallet["Item Reference"] == bulk_refs[0][0] and pallet["Receiver Address Line1"] == "600 The Kingsway"
+    assert not any("Penrith" in r["Receiver Name"] or "Parramatta" in r["Receiver Name"] for r in rows)
+    # OpenFreight: the same rows
+    write_courier_csv(str(tmp_path / "of.csv"), sent_cartons + bulk_cartons, sent + bulk_cons, "J900201",
+                      {'who_pays': 'S', 'charge_account': '', 'service_code': ''})
+    of_rows = list(csv.reader(open(tmp_path / "of.csv", encoding="utf-8-sig")))[1:]
+    last = of_rows[-2]
+    assert (last[CSV_HEADER.index('No Items')], last[CSV_HEADER.index('Total Weight')], last[CSV_HEADER.index('Item Type')],
+            last[CSV_HEADER.index('Total Cubic')]) == ("1", "200", "Pallet", "0.48")
+
+
+def test_a_one_pallet_bulk_pack_label_is_set_aside_by_stitch_never_matched_to_a_pack():
+    known_packs = {"01T1P1ABCD", "02T1P1EFGH"}
+    label = "TIG Freight\nItem Ref: PALLET1QWXK Sport Hub Miranda\nItem Desc: Pallet1200800500"
+    assert find_code(label, known_packs) is None
+    assert find_bulk_code(label, {"PALLET1QWXK", "PALLET2ZZZZ"}) == "PALLET1QWXK"
+    assert find_bulk_code("Item Ref: PALLET 1 QWXKSPORTHUB", {"PALLET1QWXK"}) == "PALLET1QWXK"  # run on, spaced
+    assert find_bulk_code("Item Ref: PALLET12QWXK", {"PALLET1QWXK"}) is None
+    # The packs on a pallet expect no courier label of their own
+    slot = packing_slots({'stores': {}, 'not_in_courier_csv': [
+        {'item_reference': '01T1P1', 'store': 'Sport Hub Miranda', 'pallet': 'PALLET 1', 'collect': '', 'boxes': 1, 'box_pages': [2]}]})[0]
+    assert slot['not_in_csv'] and slot['collect'] == 'PALLET 1'
+
+
+# ---------- the whole page: preview, Generate, Stitch ----------
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    import app as app_module
+    from engine.addresses.address_book import AddressBook
+    from engine.courier.courier_services import ServiceStore
+    from engine.courier.packing_specs import SpecStore
+    monkeypatch.setitem(app_module.app.config, "UPLOAD_FOLDER", str(tmp_path / "projects"))
+    monkeypatch.setattr(app_module, "PROJECTS_FOLDER", str(tmp_path / "projects"))
+    os.makedirs(tmp_path / "projects", exist_ok=True)
+    data = tmp_path / "data"  # every store the page reads or writes: the test's own, never the real data/ folder
+    os.makedirs(data, exist_ok=True)
+    monkeypatch.setattr(app_module, "ADDRESS_BOOK", AddressBook(str(data / "address_book.db")))
+    monkeypatch.setattr(app_module, "SPEC_STORE", SpecStore(str(data / "packing_specs.json")))
+    monkeypatch.setattr(app_module, "SERVICE_USAGE_FILE", str(data / "service_code_usage.json"))
+    monkeypatch.setattr(app_module, "SERVICE_STORE", ServiceStore(str(data / "courier_services.json"), str(data / "courier logos")))
+    monkeypatch.setattr(app_module, "EXPORT_FILE", str(data / "export_details.json"))
+    monkeypatch.setattr(app_module, "VIEW_FOLDER", str(data / "page_views"))
+    for name in ("close_if_open_elsewhere", "save_if_open_elsewhere"):  # Excel-only helpers
+        monkeypatch.setattr(app_module, name, lambda *a, **k: None)
+    monkeypatch.setattr(app_module, "convert_legacy_excel_to_xlsx", lambda p: p)
+    monkeypatch.setattr(app_module, "generate_all_outputs", lambda *a, **k: (None, None, None, ["Excel isn't here"]))
+    app_module.app.config["TESTING"] = True
+    return app_module.app.test_client(), app_module, tmp_path / "projects"
+
+
+def _form(app_module, path, url, c):
+    with open(path, "rb") as f:
+        r = c.post(url, data={"file": (f, path.name)}, content_type="multipart/form-data", follow_redirects=True)
+    assert r.status_code == 200
+    return {"filename": app_module.secure_filename(path.name), "all_tabs": [TAB], "selected_tabs": [TAB], f"header_row_{TAB}": "6"}
+
+
+def test_the_page_shows_each_bulk_pack_and_generates_its_csv_entry_labels_and_stitch(client, bulk_file):
+    from engine.packing_labels.label_stitcher import stitch
+    c, app_module, projects = client
+    url = "/packing-labels/horizontal"
+    form = _form(app_module, bulk_file, url, c)
+    page = c.post(url, data={**form, "preview": "1"}, follow_redirects=True).data.decode()
+    assert "Cannot Generate" not in page
+    # The Bulk packs cards: each pallet, where it comes from, what goes in the CSV, its weight box and its packs
+    assert "Bulk packs" in page and "from the file's Bulk packs cell H7:H9" in page
+    assert 'value="Pallet1200800500"' in page and "120 × 80 × 50 cm" in page and 'data-pack="pallet:file:Running Zones!H7"' in page
+    assert "Sport Hub Parramatta" in page[page.find('id="pl-bulk"'):page.find('id="pl-con-bar"')]
+    assert 'data-bulk="file:Running Zones!H7"' in page  # the rows start on their pallet
+    assert "Same address as PALLET 1, not on it" in page  # Erina, suggested
+    # Generate with the pallet's weight changed in its box
+    service = app_module.SERVICE_STORE.services()[0]['code']
+    gen = {**form, "generate": "1", "who_pays": "S", "service_code": service, "reference": "J900201", "project_name": "Running zones",
+           "courier_csv": ["open360", "openfreight"], "attribute_order": "job_no,qty",
+           "carton_weights": json.dumps({"pallet:file:Running Zones!H7": 320})}
+    r = c.post(url, data=gen, follow_redirects=True)
+    assert "Labels Successfully Generated" in r.data.decode(), r.data.decode()[:1500]
+    folder = next(p for p in projects.iterdir() if p.is_dir())
+    names = os.listdir(folder)
+    rows = list(csv.DictReader(open(folder / next(n for n in names if n.endswith("Open360.csv")), encoding="utf-8")))
+    pallets = [r for r in rows if r["Item Reference"].startswith("PALLET")]
+    assert [(r["Item Reference"].split()[0][:7], r["Item Weight"], r["Item Description"], r["Item Type"]) for r in pallets] == \
+           [("PALLET1", "320", "Pallet1200800500", "Pallet"), ("PALLET2", "2", "CS700600300", "Carton")]
+    # The pallets' packs have no rows (Ballina's are in when the official data on this computer filled its postcode)
+    receivers = {r["Receiver Name"] for r in rows}
+    assert {"Sport Hub Miranda", "Sport Hub Bondi", "Sport Hub Erina", "Sport Hub Dubbo"} <= receivers
+    assert not receivers & {"Sport Hub Parramatta", "Sport Hub Penrith"}
+    assert [r["Receiver Name"] for r in rows].count("Sport Hub Miranda") == 1 and rows[-2]["Receiver Name"] == "Sport Hub Miranda"
+    # The label map: the packs on a pallet expect no courier label; the pallets' entries are known to Stitch
+    labelmap = json.load(open(folder / next(n for n in names if n.endswith(".labelmap.json")), encoding="utf-8"))
+    assert [b['name'] for b in labelmap['bulk_packs']] == ["PALLET 1", "PALLET 2"]
+    assert len(labelmap['bulk_packs'][0]['packs']) == 4 and labelmap['bulk_packs'][0]['csv_row'] == len(rows)
+    on_pallet = [x for x in labelmap['not_in_courier_csv'] if x['pallet']]
+    assert len(on_pallet) == 5 and all(x['boxes'] == 1 for x in on_pallet)
+    # The labels: the pallet's packs say PALLET 1 and PACK n OF 4, the '2 x' pack once and with no BOX watermark
+    pdf = fitz.open(folder / next(n for n in names if n.startswith("Packing Labels Only")))
+    texts = [p.get_text() for p in pdf]
+    p1 = [t for t in texts if "PALLET 1" in t and "PACK " in t and " OF 4" in t]
+    assert len(p1) == 4 and not any("BOX 1 OF 2" in t for t in texts)
+    # Stitch: courier labels booked from the CSV; the pallets' go 4-up after the packing labels, never on one
+    courier = fitz.open()
+    for row in rows:
+        page = courier.new_page(width=288, height=432)
+        page.insert_text((20, 40), "TIG Freight - Open360", fontsize=12)
+        page.insert_text((20, 300), f"Item Ref: {row['Item Reference']}", fontsize=10)
+    result = stitch(str(folder), labelmap, [("courier.pdf", courier.tobytes())], str(folder / "Complete.pdf"))
+    assert not result['unmatched'] and result['complete']
+    assert len(result['placed']) == len(rows) - 2 and [b['name'] for b in result['bulk']] == ["PALLET 1", "PALLET 2"]
+    report = fitz.open(folder / "Complete.pdf")[0].get_text()
+    assert "Bulk packs - one courier label each, not stitched" in report and "PALLET 1 (Pallet1200800500)" in report
+
+
+def test_courier_import_writes_one_entry_per_bulk_pack(client, bulk_file):
+    c, app_module, projects = client
+    url = "/courier-import"
+    form = _form(app_module, bulk_file, url, c)
+    page = c.post(url, data={**form, "preview": "1"}, follow_redirects=True).data.decode()
+    assert "Bulk packs" in page and "H7:H9" in page
+    service = app_module.SERVICE_STORE.services()[0]['code']
+    gen = {**form, "generate": "1", "who_pays": "S", "service_code": service, "reference": "J900201",
+           "project_name": "Running zones import", "courier_csv": ["open360"]}
+    r = c.post(url, data=gen, follow_redirects=True)
+    assert r.status_code == 200
+    folder = next(p for p in projects.iterdir() if p.is_dir())
+    data = open(folder / next(n for n in os.listdir(folder) if n.endswith("Open360.csv")), encoding="utf-8").read()
+    rows = list(csv.DictReader(io.StringIO(data)))
+    assert [r["Item Reference"] for r in rows if r["Item Reference"].startswith("PALLET")] == \
+           ["PALLET 1 - Sport Hub Miranda", "PALLET 2 - Sport Hub Bondi"]
+    assert not any(r["Receiver Name"] in ("Sport Hub Parramatta", "Sport Hub Penrith") for r in rows)

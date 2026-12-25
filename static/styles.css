@@ -2311,6 +2311,23 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-pallet-mixed { display: block; margin-top: 3px; color: #9a6700; font-size: 11px; }
 .pl-page .pl-pallet-mixed[hidden] { display: none; }
 
+/* Bulk packs (pallets) above the consignment table: a card per pallet in its colour, with its courier CSV entry
+   (address, Packing Spec, size, weight) and the packs on it */
+.pl-page .pl-bulk { margin: 14px 0 10px; }
+.pl-page .pl-bulk-head { font-size: 14px; margin-bottom: 4px; }
+.pl-page .pl-bulk-stale { margin: 4px 0; color: #9a6700; font-size: 12px; font-weight: 600; }
+.pl-page .pl-bulk-stale[hidden] { display: none; }
+.pl-page .pl-bulk-card { margin-top: 8px; padding: 10px 14px; background: #fff; border: 1px solid #e5e8e8; border-left: 5px solid var(--pallet-fill, #aab7b8); border-radius: 6px; font-size: 13px; }
+.pl-page .pl-bulk-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pl-page .pl-bulk-entry { margin-top: 6px; }
+.pl-page .pl-bulk-label { color: #5d6d7e; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.pl-page .pl-bulk-fields { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
+.pl-page .pl-bulk-spec { width: 170px; padding: 4px 6px; font-size: 13px; color: #2c3e50; border: 1px solid #bdc3c7; border-radius: 3px; }
+.pl-page .pl-bulk-packs { margin-top: 6px; }
+.pl-page .pl-bulk-packs summary { cursor: pointer; color: #2c3e50; font-weight: 600; }
+.pl-page .pl-bulk-packs ul { margin: 4px 0 0; padding-left: 18px; }
+.pl-page .pl-bulk-packs li + li { margin-top: 2px; }
+
 /* Generate Labels: Packing labels | ACR labels, above the vertical / horizontal switch */
 .pl-page .pl-group-switch { margin-bottom: 10px; }
 
