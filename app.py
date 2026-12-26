@@ -693,6 +693,24 @@ def _pallet_specs(form):
     return {str(k): str(v).strip() for k, v in data.items() if str(v or '').strip()} if isinstance(data, dict) else {}
 
 
+def _pallet_edits(form):
+    """A bulk pack's courier CSV entry edited in its card: {pallet token: {receiver, contact, line1, line2, suburb, state,
+    postcode, country, authority_to_leave}}, from a hidden JSON field. Only those fields, as text (ATL as true/false)."""
+    try:
+        data = json.loads(form.get('pallet_edits') or '{}')
+    except ValueError:
+        return {}
+    out = {}
+    for token, edit in (data.items() if isinstance(data, dict) else []):
+        if isinstance(edit, dict):
+            clean = {k: str(edit[k] or '').strip() for k in EDITABLE_FIELDS if k in edit}
+            if 'authority_to_leave' in edit:
+                clean['authority_to_leave'] = bool(edit['authority_to_leave'])
+            if clean:
+                out[str(token)] = clean
+    return out
+
+
 def _label_maps(folder):
     """The project's label maps, newest first: one per Generate run (a Packing Sheets project can have one per Final
     file, Stage files included)."""
@@ -3946,9 +3964,10 @@ def _distribution_page(mode):
                      **{k: request.form[k] for k in ('who_pays', 'charge_account', 'service_code', 'reference') if k in request.form}}
             weights = _carton_weights(request.form)
             pallet_specs = _pallet_specs(request.form)  # the bulk packs' Packing Specs typed in their boxes
+            pallet_edits = _pallet_edits(request.form)  # their courier CSV entries' receiver and address, typed in their cards
             consignments, cartons, courier_warnings = build_consignments(combined, edits, fixed['service_code'],
                                                                          SPEC_STORE.resolver(), weights, _verified_place,
-                                                                         pallet_specs)
+                                                                         pallet_specs, pallet_edits)
             if courier_mode:
                 _import_item_refs(cartons, combined)
             elif horizontal_mode:  # each item card named as its packing label prints it ('145T2P1. Rebel Karrinyup')
@@ -3964,6 +3983,8 @@ def _distribution_page(mode):
                     c['sno'] = re.sub(r'T\d+$', '', sno) if len(selected_tabs) == 1 else sno
             for c in consignments:  # the postcode the official data filled in, or why it couldn't
                 c['filled'] = (edits.get(c['id']) or {}).get('filled', '') if c['edit_source'] == 'official' else ''
+                # Kept out of the bulk pack at its address (Keep separate in its card): sent on its own
+                c['bulk_separate'] = bool((edits.get(c['id']) or {}).get('bulk_separate')) and not c.get('pallet')
                 c['fill_note'] = fill_notes.get(c['id'], '') if c.get('no_address') else ''
             kept_apart = {sid for sid, e in edits.items() if isinstance(e, dict) and e.get('separate')}
             consignments = _receiver_groups(_check_against_book(consignments, edits, book_options), kept_apart)  # one receiver's next to each other
@@ -4012,8 +4033,10 @@ def _distribution_page(mode):
                 # Pallets (mark_pallets): the colours the page gives pallet 1, 2 … as they're grouped
                 'pallet_palette': PALLET_PALETTE,
                 # The bulk packs (pallets) as they stand: each one courier CSV entry, shown with what goes in it
-                'pallets': pallet_summary(consignments),
+                'pallets': [{**p, 'ref': _reference_for(p['destination']) if p.get('destination') else None}
+                            for p in pallet_summary(consignments)],
                 'pallet_specs_json': json.dumps(pallet_specs),
+                'pallet_edits_json': json.dumps(pallet_edits),
                 'weights_json': json.dumps(weights),
                 'spec_gaps': any(x['spec_kind'] in ('unknown', 'incomplete') for x in cartons),
                 'unverified': sum(c['book'] == 'unverified' for c in consignments),
@@ -4053,7 +4076,7 @@ def _distribution_page(mode):
         combined_pack_groups = {}
         
         # Grab the sorted layout order from the frontend, and filter out 'empty' slots
-        attribute_order_str = request.form.get('attribute_order', 'thumbnail,desc,dimension,job_no,barcode,qty')
+        attribute_order_str = request.form.get('attribute_order', 'thumbnail,desc,dimension,item_no,job_no,barcode,qty')
         attribute_order = [attr for attr in attribute_order_str.split(',') if attr and attr != 'empty']
         
         missing = [label for key, label in (('who_pays', 'Who Pays'), ('service_code', 'Service Code'), ('reference', 'Consignment Reference'),
@@ -4125,7 +4148,7 @@ def _distribution_page(mode):
             consignments, cartons, courier_warnings = build_consignments(combined_pack_groups, edits,
                                                                          fixed['service_code'], SPEC_STORE.resolver(),
                                                                          _carton_weights(request.form), _verified_place,
-                                                                         _pallet_specs(request.form))
+                                                                         _pallet_specs(request.form), _pallet_edits(request.form))
             if courier_mode:
                 _import_item_refs(cartons, combined_pack_groups)
             all_consignments, all_cartons = consignments, cartons

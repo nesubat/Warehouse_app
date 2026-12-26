@@ -461,7 +461,7 @@ def pallet_token(c, edit):
 PALLET_KEYS = ('no', 'name', 'colour', 'token', 'where', 'mixed', 'addresses', 'spec', 'cells')
 
 
-def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, specs=None):
+def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, specs=None, pallet_edits=None):
     """Pallets (bulk packs): packs put together on one pallet, which goes in the courier CSV as one entry of its own
     (bulk_entries). The packs on it have no CSV row and no courier label of their own: the bulk pack's courier label
     goes on the pallet, so Stitch Labels doesn't stitch it.
@@ -482,8 +482,12 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
     Each pallet's courier CSV entry, on c['pallet'] too: 'spec' (typed in the preview: specs {token: spec}; else the
     file's Bulk packs cell; else none, a pallet of the Packing Specs page's weight and item type with no size), 'size_cm',
     'weight_kg' (weights {'pallet:<token>': kg} typed in the preview), 'weight_default', 'item_type', 'spec_kind',
-    'goes_to' (the consignment whose address and service it takes: the lowest-numbered with a complete address, else
-    None), 'destination', 'service_code_used'.
+    'goes_to' (the consignment whose number, address and service it takes: the lowest-numbered with a complete address),
+    'destination' (that address with the bulk pack's own edits on top: pallet_edits {token: {receiver, contact, line1 …,
+    authority_to_leave}}, typed in its card; None while it has no postcode, and then 'goes_to' is None),
+    'service_code_used', 'suggested' (consignments at its address left out of it: [{'number', 'id', 'receiver',
+    'address', 'packs'}], shown in its card to Add or Keep separate). A consignment kept separate (its edit's
+    'bulk_separate', the card's Keep separate) is never suggested again: it's sent on its own, every pack its own row.
     Each carton on one gets x['pallet'] = {..., 'x', 'n', 'receiver', 'contact'}: 'PACK 3 OF 5', its packs counted in
     label order (a '2 x' pack is one pack: one label, no BOX watermark). Returns the warnings: rows at a pallet's address
     left off it, people at one address on no pallet, pallets with no address, no size or several addresses."""
@@ -491,12 +495,14 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
     from engine.packing_labels.packing_label_generator import similar_addresses
     from engine.courier.packing_specs import DEFAULT_FORMULA
     resolve_spec = resolve_spec or SpecStore(None).resolver()
-    weights, specs, warnings = weights or {}, specs or {}, []
+    weights, specs, pallet_edits, warnings = weights or {}, specs or {}, pallet_edits or {}, []
     for c in consignments:
         c['pallet_set'], c['pallet'] = None, None
     sets = []
     for c in consignments:
         d = c['destination']
+        if (edits.get(c['id']) or {}).get('bulk_separate') and not pallet_token(c, edits.get(c['id'])):
+            continue  # kept separate in a bulk pack's card: never suggested again
         # An address with no postcode yet is still a place when it has a street: its neighbours are suggested too
         if c.get('no_address') and not (d.get('line1') or d.get('line2')):
             continue
@@ -548,12 +554,19 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
         else:  # a pallet made in the preview with no spec typed yet: the Packing Specs page's pallet, size unknown
             f = (getattr(resolve_spec, 'formula', None) or DEFAULT_FORMULA)['PALLET']
             r = {'size_cm': None, 'weight_kg': f['weight'], 'item_type': f['item_type'], 'kind': 'PALLET'}
-        home = next((c for c in members if not c.get('no_address')), None)
+        # The bulk pack's courier CSV entry goes to its first consignment with a complete address (else its first), with
+        # what was typed in its card on top (another receiver, Attn, address, ATL)
+        home = next((c for c in members if not c.get('no_address')), members[0])
+        own = pallet_edits.get(p['token']) or {}
+        dest = _apply_edit(home['destination'], own) if own else home['destination']
+        if not dest.get('postcode'):
+            home = None
         p.update({'spec': spec, 'spec_from': 'preview' if typed else 'file' if from_file and spec else '',
                   'cells': (from_file or {}).get('cells', ''), 'size_cm': r['size_cm'],
                   'weight_kg': carton_weight(weights.get(f"pallet:{p['token']}"), r['weight_kg']),
                   'weight_default': r['weight_kg'], 'item_type': r['item_type'], 'spec_kind': r['kind'],
-                  'goes_to': home['number'] if home else None, 'destination': home['destination'] if home else None,
+                  'goes_to': home['number'] if home else None, 'destination': dest if home else None,
+                  'edited': bool(own), 'suggested': [],
                   'service_code_used': home.get('service_code_used', '') if home else '',
                   'numbers': [c['number'] for c in members]})
     pallet_of = {c['number']: c['pallet'] for c in consignments if c['pallet']}
@@ -582,18 +595,24 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
         names = " / ".join(name for _, name in on_one)
         who = ", ".join(f"#{m['number']} {m['destination']['receiver']}" for m in loose)
         if on_one and loose:
+            for m in loose:  # shown in the bulk pack's card, to Add or Keep separate
+                for c2 in members:
+                    p = c2['pallet']
+                    if p and not any(s['id'] == m['id'] for s in p['suggested']):
+                        p['suggested'].append({'number': m['number'], 'id': m['id'], 'receiver': m['destination']['receiver'],
+                                               'address': one_line(m['destination']), 'packs': len(m['cartons'])})
             one = len(loose) == 1
-            warnings.append(f"Same address as {names}, not in it: {who} ({s['where']}). Switch its Bulk pack on to put "
-                            f"{'it' if one else 'them'} in {names}, or leave {'it' if one else 'them'} to go on "
-                            f"{'its' if one else 'their'} own.")
+            warnings.append(f"Same address as {names}, not in it: {who} ({s['where']}). Add {'it' if one else 'them'} in "
+                            f"{names}'s card, or Keep separate to send {'it' if one else 'them'} on {'its' if one else 'their'} "
+                            f"own.")
         elif not on_one and len(loose) > 1:
             warnings.append(f"Same address, not in a bulk pack: {who} ({s['where']}). Combine into a bulk pack if they go "
                             f"together.")
     for p in sorted(pallets.values(), key=lambda p: p['no']):
         numbers = ", ".join(f"#{n}" for n in p['numbers'])
         if p['goes_to'] is None:
-            warnings.append(f"{p['name']} has no complete address ({numbers}): give one of them an address with ✏️. Until "
-                            f"then it's left out of the courier CSV.")
+            warnings.append(f"{p['name']} has no complete address ({numbers}): type it with ✏️ in its card under Bulk packs. "
+                            f"Until then it's left out of the courier CSV.")
         elif p['size_cm'] is None:
             warnings.append(f"No size for {p['name']} ({p['spec'] or 'no Packing Spec yet'}, {numbers}): type its Packing "
                             f"Spec in its card under Bulk packs (e.g. Pallet1200800500). Until then its dimensions are left "
@@ -647,7 +666,7 @@ def bulk_entries(consignments):
         if p['goes_to'] is None:
             continue
         home = by_number[p['goes_to']]
-        d = home['destination']
+        d = p['destination']  # its first addressed consignment's, with the card's own edits on top
         carton = {
             'pack_key': f"pallet:{p['token']}", 'source_id': home['cartons'][0]['source_id'] if home['cartons'] else home['id'],
             'store': d['receiver'], 'packing_spec': p['spec'] or 'Bulk pack', 'label_no': None, 'label_total': None,
@@ -659,7 +678,8 @@ def bulk_entries(consignments):
         }
         out_x.append(carton)
         out_c.append({'number': p['goes_to'], 'id': f"pallet:{p['token']}", 'destination': d, 'original': home['original'],
-                      'edited': home['edited'], 'service_code_used': p['service_code_used'], 'cartons': [carton],
+                      'edited': home['edited'] or p.get('edited', False), 'service_code_used': p['service_code_used'],
+                      'cartons': [carton],
                       'no_address': False, 'collection': {'on': False}, 'collect': '', 'pallet': None, 'bulk': p['name'],
                       'packages': split_count(carton['packing_spec'])[0], 'sno': home.get('sno', '')})
     return out_c, out_x
@@ -884,7 +904,7 @@ def source_destinations(pack_groups):
 
 
 def build_consignments(pack_groups, edits=None, default_service='', resolve_spec=None, weights=None, verified_place=None,
-                       pallet_specs=None):
+                       pallet_specs=None, pallet_edits=None):
     """Groups packs by delivery address and person (receiver and Attn): someone else at the same address is a
     consignment of their own. Returns (consignments, cartons, warnings).
 
@@ -894,6 +914,8 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
     resolve_spec: Packing Spec text -> size/weight/item type (SpecStore.resolver(); built-in defaults if None).
     weights: {pack key: kg} typed in the preview's weight boxes ('pallet:<token>': a bulk pack's, mark_pallets).
     pallet_specs: {pallet token: Packing Spec} typed in the preview's Bulk packs boxes (mark_pallets).
+    pallet_edits: {pallet token: {receiver, contact, line1 …, authority_to_leave}}: a bulk pack's courier CSV entry
+    edited in its card (mark_pallets).
     verified_place: (suburb, state, country) -> {'postcode', 'state'} the courier-verified addresses settle for that
     suburb, or None (AddressBook.verified_place). Put in straight away, before grouping, over the file's postcode or
     none, and the state when there was none: verified addresses are the last word. Not over a postcode typed in ✏️,
@@ -1020,7 +1042,7 @@ def build_consignments(pack_groups, edits=None, default_service='', resolve_spec
             rows = ", ".join(str(r) for x in c['cartons'] for r in (x.get('excel_rows') or [])[:1])
             warnings.append(f"#{c['number']} {c['destination']['receiver']}: its packs (rows {rows}) aren't all in one "
                             f"Bulk packs cell; all of them go in the bulk pack of {first['cells']}.")
-    pallet_warnings = mark_pallets(cons, cartons, edits, resolve_spec, weights, pallet_specs)
+    pallet_warnings = mark_pallets(cons, cartons, edits, resolve_spec, weights, pallet_specs, pallet_edits)
     if skipped:
         warnings.append(f"No store / receiver name and no address, left out of the courier CSV: {'; '.join(skipped)}")
     def who(c):  # an installer with no name yet: by the store its packs are for

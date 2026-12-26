@@ -33,7 +33,8 @@ from openpyxl.utils.cell import column_index_from_string
 from engine.packing_labels.packing_label_generator import (extract_rich_value_images, _floating_image_cell, _issue, _row_ranges, _norm,
                                                             with_stores,
                                      is_install_flag, PackCheckError, ADDRESS_FIELDS, _header_field,
-                                     dim_part, dim_unit, join_dimensions, DIMENSION_WORDS, ARTWORK_WORDS, bulk_pack_reader)
+                                     dim_part, dim_unit, join_dimensions, DIMENSION_WORDS, ARTWORK_WORDS, bulk_pack_reader,
+                                     ITEM_NO_HEADER, item_number)
 from engine.courier.courier_import import (detect_import_columns, detect_pack_columns, apply_choices, _merged_spans, _header_cells,
                             NO_PACK, TOTAL_ROW)
 from engine.courier.courier_export import attn_text
@@ -49,6 +50,7 @@ SUB_RANGE = re.compile(r'^(.*?):\s*(\d+\s*-\s*\d+)$')
 # brackets is the units; the note in them goes on the label under the quantity.
 QTY_NOTE = re.compile(r'^(\d+)\s*\(([^()]+)\)$')
 ROW_LABELS = (  # label text left of the items, above the header -> item field
+    ('item_no', ITEM_NO_HEADER.pattern.join(('^', '$'))),  # 'Item Number', 'Item No.' (before 'item' for desc)
     ('desc', r'desc|item\s*name|^item$|^name$'),
     ('dimension', DIMENSION_WORDS),  # the same words as vertical headers (packing_label_generator)
     ('material', r'material|substrate'),
@@ -438,10 +440,22 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
             continue
         label = next((val(r, x) for x in range(first_col - 1, 0, -1) if x not in spec_cols.values() and val(r, x)), '')
         extra_rows.append((r, label))
+    # Item numbers in a row with no label: a whole number under every item column, none twice (1, 2, 3 …). Taken as the
+    # item number (the packers tell the items apart by it) and said on the tab's card; the nearest the stores wins
+    item_no_unlabelled = None
+    if 'item_no' not in attr_rows and len(item_cols) > 1:
+        def whole(r, x):
+            return re.fullmatch(r'\d+(?:\.0+)?', val(r, x)) is not None
+        numbered = [r for r, label in extra_rows if not label and all(whole(r, x) for x in item_cols)
+                    and len({item_number(val(r, x)) for x in item_cols}) == len(item_cols)]
+        if numbered:
+            item_no_unlabelled = attr_rows['item_no'] = max(numbered)
+            extra_rows = [(r, label) for r, label in extra_rows if r != item_no_unlabelled]
     images = _image_map(ws, excel_path)
     info, no_image = {}, []
     for x in item_cols:
         info[x] = {f: (val(attr_rows[f], x) if f in attr_rows else '') for f in ('job_no', 'desc', 'dimension', 'material', 'notes')}
+        info[x]['item_no'] = item_number(val(attr_rows['item_no'], x)) if 'item_no' in attr_rows else ''
         if not info[x]['dimension'] and dim_rows:  # the parts, each with its letter, as vertical labels show them
             info[x]['dimension'] = join_dimensions({k: (val(r, x), unit) for k, (r, unit) in dim_rows.items()})
         info[x].update({f"row_{r}": val(r, x) for r, _ in extra_rows})
@@ -645,6 +659,10 @@ def _read(ws, excel_path, header_row, columns, tab_no, signature):
         'Install': bool(install_col),
         'Description': 'desc' in attr_rows, 'Dimensions': 'dimension' in attr_rows or bool(dim_rows), 'Material': 'material' in attr_rows,
         'Notes': 'notes' in attr_rows, 'Thumbnail': 'thumbnail' in attr_rows,
+        'Item Number': 'item_no' in attr_rows,
+        # Where the item numbers were found, for the tab's card ('row 5, no label: whole numbers, none twice')
+        'Item number row': (f"row {attr_rows['item_no']}" + (", no label: a different whole number under every item"
+                                                              if item_no_unlabelled else '')) if 'item_no' in attr_rows else '',
         # The other rows, each a block the page offers: [{'id': 'row_5', 'label': 'Kinds (row 5)'}]
         'Extra rows': [{'id': f"row_{r}", 'label': f"{label} (row {r})" if label else f"Row {r}"} for r, label in extra_rows],
     })

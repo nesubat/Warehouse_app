@@ -41,8 +41,9 @@ STORES = [
 ]
 
 
-def build_bulk_file(path, bulk=True):
-    """The horizontal sample: header row 6, job numbers in row 2, the Bulk packs column H (H7:H9 merged, H10 alone)."""
+def build_bulk_file(path, bulk=True, item_numbers=None, item_label=None):
+    """The horizontal sample: header row 6, job numbers in row 2, the Bulk packs column H (H7:H9 merged, H10 alone).
+    item_numbers: written in row 5 under the items, with item_label in I5 (none: no label)."""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = TAB
@@ -54,6 +55,10 @@ def build_bulk_file(path, bulk=True):
         ws.cell(row=2, column=10 + i, value=job)
         ws.cell(row=3, column=10 + i, value=f"Item {i + 1}")
     ws.cell(row=3, column=9, value="Description")
+    for i, n in enumerate(item_numbers or []):
+        ws.cell(row=5, column=10 + i, value=n)
+    if item_label:
+        ws.cell(row=5, column=9, value=item_label)
     ws.cell(row=2, column=9, value="Job Number")
     ws.cell(row=6, column=10, value="1")
     ws.merge_cells("J6:K6")
@@ -414,3 +419,134 @@ def test_a_long_bulk_pack_name_stays_on_one_line_of_the_labels_courier_box(tmp_p
     doc = fitz.open(pdf)
     lines = [ln for ln in doc[0].get_text(clip=fitz.Rect(MARGIN, MARGIN, MARGIN + ZONE_A_W, MARGIN + ZONE_A_H)).split('\n') if ln]
     assert len(doc) == 1 and lines[:2] == ['BULK PACK 12', 'PACK 27 OF 29']
+
+
+# ---------- the item number: a box of its own on the label ----------
+
+def test_the_item_number_is_read_from_its_row_labelled_or_not_and_never_from_repeated_numbers(tmp_path):
+    from engine.packing_labels.horizontal_distribution import read_horizontal as read
+    labelled = build_bulk_file(tmp_path / "a.xlsx", item_numbers=["A12", "A13", "A14", "A15"], item_label="Item No.")
+    groups, _, found, _ = read(str(labelled), 6, TAB)
+    assert found['Item Number'] and found['Item number row'] == "row 5"
+    assert [i['item_no'] for g in groups.values() if g['store_name'] == "Sport Hub Miranda" for i in g['items']] == ["A12", "A13", "A14", "A15"]
+    # No label: a different whole number under every item is the item number, and the tab's card says where it came from
+    bare = build_bulk_file(tmp_path / "b.xlsx", item_numbers=[11, 12, 13, 14.0])
+    groups, _, found, _ = read(str(bare), 6, TAB)
+    assert found['Item number row'].startswith("row 5, no label")
+    assert {i['item_no'] for g in groups.values() for i in g['items']} == {"11", "12", "13", "14"}
+    assert not any(x['id'] == 'row_5' for x in found['Extra rows'])
+    # The same number twice isn't an item number (a quantity row, a size): it stays a row of its own
+    repeated = build_bulk_file(tmp_path / "c.xlsx", item_numbers=[1, 1, 2, 2])
+    groups, _, found, _ = read(str(repeated), 6, TAB)
+    assert not found['Item Number'] and any(x['id'] == 'row_5' for x in found['Extra rows'])
+    assert all(i['item_no'] == '' for g in groups.values() for i in g['items'])
+
+
+def test_a_vertical_files_item_number_column_is_read():
+    assert _header_field("Item Number") == 'item_no' and _header_field("Item No.") == 'item_no' and _header_field("Item #") == 'item_no'
+    assert _header_field("Item Name") != 'item_no' and _header_field("Job Number") == 'job_no'
+
+
+def test_the_item_number_prints_in_a_grey_box_of_its_own_beside_the_job_number(tmp_path):
+    from engine.packing_labels.packing_label_generator import cell_preview, generate_packing_labels, ITEM_NO_FILL
+    from test_pallets import _group
+    groups = {'a': _group('Store A', '12 Hall Street', 2)}
+    groups['a']['items'][0]['item_no'] = '12'
+    pdf = tmp_path / 'labels.pdf'
+    generate_packing_labels(groups, str(pdf), ['item_no', 'job_no', 'qty'])
+    page = fitz.open(pdf)[0]
+    assert "ITEM 12" in page.get_text()
+    grey = [d for d in page.get_drawings() if d.get('fill') and all(abs(a - b) < 0.01 for a, b in zip(d['fill'], ITEM_NO_FILL))]
+    assert len(grey) == 1  # its box: grey, never the job number's black or the quantity's outline
+    box = grey[0]['rect']
+    hit = page.search_for("ITEM 12")[0]
+    assert box.contains(hit)
+    assert cell_preview(groups)['items'][0]['item_no'] == '12'  # the live preview draws it too
+
+
+# ---------- the bulk pack's own address, and Keep separate ----------
+
+def test_the_bulk_packs_receiver_address_and_atl_are_changed_on_the_bulk_pack_itself(bulk_file):
+    groups = groups_of(bulk_file)
+    cons, _, _ = build_consignments(groups)
+    miranda = by_receiver(cons)["Sport Hub Miranda"]
+    token = miranda['pallet']['token']
+    edit = {token: {'receiver': 'Sport Hub DC', 'contact': 'Dock 4', 'line1': '1 Depot Road', 'line2': '', 'suburb': 'Wetherill Park',
+                    'state': 'NSW', 'postcode': '2164', 'country': 'AU', 'authority_to_leave': True}}
+    cons, _, _ = build_consignments(groups, pallet_edits=edit)
+    p = by_receiver(cons)["Sport Hub Miranda"]['pallet']
+    assert p['edited'] and p['goes_to'] == miranda['number']
+    bulk_cons, bulk_cartons = bulk_entries(cons)
+    d = bulk_cons[0]['destination']
+    assert (d['receiver'], d['contact'], d['line1'], d['suburb'], d['postcode'], d['authority_to_leave']) == \
+           ("Sport Hub DC", "Dock 4", "1 Depot Road", "WETHERILL PARK", "2164", True)
+    assert bulk_cartons[0]['store'] == "Sport Hub DC"
+    # The stores in it keep their own names and addresses: only the bulk pack's courier CSV entry changes
+    assert by_receiver(cons)["Sport Hub Parramatta"]['destination']['line1'] == "600 The Kingsway"
+
+
+def test_a_bulk_pack_with_no_address_gets_one_typed_on_the_bulk_pack(bulk_file):
+    groups = groups_of(bulk_file)
+    cons, _, _ = build_consignments(groups)
+    by = by_receiver(cons)
+    token = "made-here"
+    edits = {by["Sport Hub Ballina"]['id']: {'pallet': token}, by["Sport Hub Ballina Fair"]['id']: {'pallet': token}}
+    cons, _, warnings = build_consignments(groups, edits)
+    name = by_receiver(cons)["Sport Hub Ballina"]['pallet']['name']
+    assert any(w.startswith(f"{name} has no complete address") and "in its card" in w for w in warnings)
+    cons, _, warnings = build_consignments(groups, edits, pallet_edits={token: {'postcode': '2478'}})
+    assert not any(w.startswith(f"{name} has no complete address") for w in warnings)
+    entry = next(x for x in bulk_entries(cons)[1] if x['bulk'] == name)
+    assert entry['store'] == "Sport Hub Ballina" and bulk_entries(cons)[0][-1]['destination']['postcode'] == '2478'
+
+
+def test_a_neighbour_is_suggested_on_the_bulk_pack_and_keep_separate_sends_it_on_its_own(bulk_file):
+    groups = groups_of(bulk_file)
+    cons, cartons, _ = build_consignments(groups)
+    by = by_receiver(cons)
+    p = by["Sport Hub Miranda"]['pallet']
+    assert [(s['number'], s['receiver'], s['packs']) for s in p['suggested']] == [(by["Sport Hub Erina"]['number'], "Sport Hub Erina", 1)]
+    # Keep separate: no longer suggested anywhere, and every one of its packs is a courier CSV row of its own
+    keep = {by["Sport Hub Erina"]['id']: {'bulk_separate': True}}
+    cons, cartons, warnings = build_consignments(groups, keep)
+    by = by_receiver(cons)
+    assert by["Sport Hub Erina"]['pallet'] is None and by["Sport Hub Erina"]['pallet_set'] is None
+    assert not by["Sport Hub Miranda"]['pallet']['suggested'] and not any("Erina" in w for w in warnings)
+    sent, sent_cartons = sendable(cons, cartons)
+    erina = [x for x in sent_cartons if x['store'] == "Sport Hub Erina"]
+    assert len(erina) == len(by["Sport Hub Erina"]['cartons']) == 1 and "Sport Hub Erina" in [c['destination']['receiver'] for c in sent]
+
+
+def test_the_page_suggests_on_the_bulk_pack_and_a_kept_separate_store_is_sent_and_stitched_on_its_own(client, bulk_file):
+    from engine.packing_labels.label_stitcher import stitch
+    c, app_module, projects = client
+    url = "/packing-labels/horizontal"
+    form = _form(app_module, bulk_file, url, c)
+    page = c.post(url, data={**form, "preview": "1"}, follow_redirects=True).data.decode()
+    cards = page[page.find('id="pl-bulk"'):page.find('id="pl-con-bar"')]
+    # The suggestion is on the bulk pack itself; its main part has the one ✏️ and ATL for its courier CSV entry
+    assert 'class="pl-bulk-suggestion"' in cards and "Sport Hub Erina" in cards and "Keep separate" in cards
+    assert cards.count('class="pl-bulk-edit"') == 2 and cards.count('pl-bulk-atl') == 2 and 'id="pallet-edits"' in page
+    erina = re.search(r'class="pl-bulk-suggestion" data-id="([^"]+)"', cards).group(1)
+    edits = json.dumps({erina: {'bulk_separate': True}})
+    page = c.post(url, data={**form, "preview": "1", "consignment_edits": edits}, follow_redirects=True).data.decode()
+    cards = page[page.find('id="pl-bulk"'):page.find('id="pl-con-bar"')]
+    assert 'class="pl-bulk-suggestion"' not in cards and ">Sent on its own<" in page
+    assert "Same address as BULK PACK 1" not in page
+    service = app_module.SERVICE_STORE.services()[0]['code']
+    gen = {**form, "generate": "1", "who_pays": "S", "service_code": service, "reference": "J900201", "project_name": "Kept apart",
+           "courier_csv": ["open360"], "attribute_order": "job_no,qty", "consignment_edits": edits}
+    assert "Labels Successfully Generated" in c.post(url, data=gen, follow_redirects=True).data.decode()
+    folder = next(p for p in projects.iterdir() if p.is_dir())
+    names = os.listdir(folder)
+    rows = list(csv.DictReader(open(folder / next(n for n in names if n.endswith("Open360.csv")), encoding="utf-8")))
+    own = [r for r in rows if r["Receiver Name"] == "Sport Hub Erina"]
+    assert len(own) == 1 and re.match(r"\d{2}T1P1[A-Z]{4} Sport Hub Erina", own[0]["Item Reference"])
+    labelmap = json.load(open(folder / next(n for n in names if n.endswith(".labelmap.json")), encoding="utf-8"))
+    assert "Sport Hub Erina" in labelmap['stores'] and len(labelmap['bulk_packs'][0]['packs']) == 4
+    courier = fitz.open()
+    for row in rows:
+        pg = courier.new_page(width=288, height=432)
+        pg.insert_text((20, 300), f"Item Ref: {row['Item Reference']}", fontsize=10)
+    result = stitch(str(folder), labelmap, [("courier.pdf", courier.tobytes())], str(folder / "Complete.pdf"))
+    assert result['complete'] and any(p['store'] == "Sport Hub Erina" for p in result['placed'])

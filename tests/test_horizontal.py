@@ -706,8 +706,8 @@ def test_labels_from_a_packing_sheets_project_use_its_final_file_and_signature_l
 
 
 def test_kinds_and_item_number_rows_go_in_the_item_box_by_default(client, tmp_path):
-    """Horizontal files: a 'Kinds' row after the description and an 'Item Number' row after the dimensions, when the
-    sheet has them; other rows stay in the pool on the left."""
+    """Horizontal files: a 'Kinds' row after the description and the Item Number (its own block, a grey box on the label)
+    after the dimensions, when the sheet has them; other rows stay in the pool on the left."""
     from openpyxl import load_workbook
     c, app_module, projects = client
     path = tmp_path / FINAL
@@ -729,7 +729,8 @@ def test_kinds_and_item_number_rows_go_in_the_item_box_by_default(client, tmp_pa
     page = c.post("/packing-labels/horizontal", data=form, follow_redirects=True).data.decode()
     layout = page[page.index('class="drag-container pl-attr-list"'):page.index('class="pl-attr-order"')]
     order = re.findall(r'data-id="([^"]+)"', layout)
-    assert order.index("desc") + 1 == order.index("row_5") and order.index("dimension") + 1 == order.index("row_2")
+    assert order.index("desc") + 1 == order.index("row_5") and order.index("dimension") + 1 == order.index("item_no")
+    assert 'data-id="row_2"' not in page  # the Item Number row is the item number, not a row of text
     assert "row_1" not in order and 'data-id="row_1"' in page  # Finish waits on the left
 
 

@@ -2312,6 +2312,9 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-pallet-mixed { display: block; margin-top: 3px; color: #9a6700; font-size: 11px; }
 .pl-page .pl-pallet-mixed[hidden] { display: none; }
 
+/* The item number block in the cell layout: a grey box, as it prints */
+.pl-page .pl-cell-itemno { margin: 2px 3px; padding: 3px 6px; border: 1px solid #000; border-radius: 3px; background: #d1d1d1; color: #000; font-weight: 700; text-align: center; }
+
 /* Bulk packs above the consignment table: a card per bulk pack in its colour, with its courier CSV entry (address,
    service, Packing Spec, size, weight) and its consignments' rows, compact: a tick box for Split, ▸ for their packs */
 .pl-page .pl-bulk { margin: 14px 0 10px; }
@@ -2335,6 +2338,20 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-bulk-member .pl-pallet-switch, .pl-page .pl-bulk-member .pl-pallet-pick,
 .pl-page .pl-bulk-member .pl-tag-pallet, .pl-page .pl-bulk-member .pl-pallet-mixed { display: none; }
 .pl-page .pl-bulk-member:not(.pl-bulk-open):not(.pl-editing) .pl-collect { display: none; }
+/* They all go to the bulk pack's address: no ✏️, ATL, tags or address suggestions of their own (the card's main part has them) */
+.pl-page .pl-bulk-member .pl-edit-btn, .pl-page .pl-bulk-member .pl-atl, .pl-page .pl-bulk-member .pl-courier-tag,
+.pl-page .pl-bulk-member .pl-book-opts, .pl-page .pl-bulk-member .pl-book-hints, .pl-page .pl-bulk-member .pl-ref,
+.pl-page .pl-bulk-member .pl-fill-note, .pl-page .pl-bulk-member .pl-also-for, .pl-page .pl-bulk-member .pl-unfold { display: none; }
+.pl-page .pl-bulk-to { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pl-page .pl-bulk-edit { padding: 0 2px; border: 0; background: none; font-size: 14px; cursor: pointer; }
+.pl-page .pl-bulk-edit:focus-visible { outline: 2px solid #3498db; outline-offset: 1px; }
+.pl-page .pl-bulk-to .pl-atl { margin: 0 0 0 4px; }
+.pl-page .pl-bulk-editor { margin: 6px 0; padding: 8px 10px; background: #f8f9f9; border: 1px solid #e5e8e8; border-radius: 6px; }
+.pl-page .pl-bulk-editor[hidden] { display: none; }
+.pl-page .pl-bulk-ref { margin-top: 2px; color: #9a6700; }
+.pl-page .pl-bulk-suggest { margin: 8px 0 4px; padding: 6px 10px; background: #fef9e7; border: 1px solid #f5cba7; border-radius: 6px; }
+.pl-page .pl-bulk-suggestion { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; font-size: 13px; }
+.pl-page .pl-bulk-suggestion > span { margin-right: auto; }
 .pl-page .pl-bulk-member:not(.pl-bulk-open) .pl-items, .pl-page .pl-bulk-member:not(.pl-bulk-open) .pl-items-label { display: none; }
 .pl-page .pl-bulk-member.pl-bulk-open .pl-bulk-summary { display: none; }
 .pl-page .pl-bulk-summary { margin-top: 3px; color: #5d6d7e; font-size: 12px; }

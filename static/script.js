@@ -966,6 +966,22 @@ function cellPreview(box, getOrder) {
                 drawLines(ctx, lines, x0, x1, y + 3 * textScale, true, size, '#fff');
             }
             y += h + gap;
+        } else if (attr === 'item_no') {  // the item number: bold on grey, a box of its own (as the PDF draws it)
+            if (!item.item_no) return y;
+            const size = 15 * textScale;
+            const text = /^item/i.test(item.item_no) ? item.item_no : `ITEM ${item.item_no}`;
+            const lines = wrap(ctx, text, true, size, innerW - 8);
+            const h = lines.length * size * LINE + 6 * textScale;
+            if (draw) {
+                roundRect(ctx, 3, y, CW - 3, y + h, 3);
+                ctx.fillStyle = '#d1d1d1';
+                ctx.fill();
+                ctx.lineWidth = 1.2;
+                ctx.strokeStyle = '#000';
+                ctx.stroke();
+                drawLines(ctx, lines, x0, x1, y + 3 * textScale, true, size, '#000');
+            }
+            y += h + gap;
         } else if (attr === 'barcode') {
             const modules = item.modules;
             if (!modules) return y;
@@ -1344,6 +1360,13 @@ document.addEventListener('DOMContentLoaded', function () {
     // the preview again, so they're rows of their own in the table; ▸ drops a consignment's packs down; the card's
     // Service is its courier CSV entry's: the service of the consignment whose address it takes (its row's select,
     // hidden in the card)
+    const palletEditsField = document.getElementById('pallet-edits');
+    let palletEdits = {};
+    try { palletEdits = JSON.parse((palletEditsField && palletEditsField.value) || '{}') || {}; } catch (e) { palletEdits = {}; }
+    const refreshPreview = () => {  // Update Previews, for a change that moves consignments or the courier CSV entries
+        const button = document.querySelector('[name="preview"]');
+        if (button) button.click();
+    };
     document.querySelectorAll('.pl-bulk-card').forEach((card) => {
         const split = card.querySelector('.pl-bulk-split');
         const checks = [...card.querySelectorAll('.pl-bulk-check')];
@@ -1358,8 +1381,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const out = ticked();
             if (!out.length) return;
             out.forEach((c) => bulkPacks.set(c.closest('.pl-con-row').dataset.id, null));
-            const refresh = document.querySelector('[name="preview"]');
-            if (refresh) refresh.click();  // Update Previews: they come back as rows of their own
+            refreshPreview();  // they come back as rows of their own
         });
         card.querySelectorAll('.pl-bulk-toggle').forEach((b) => b.addEventListener('click', () => {
             const row = b.closest('.pl-con-row');
@@ -1369,6 +1391,57 @@ document.addEventListener('DOMContentLoaded', function () {
             b.textContent = open ? '▾' : '▸';
             b.title = open ? 'Hide its packs' : 'Show its packs';
         }));
+        // Who and where the bulk pack goes (its courier CSV entry): ✏️ opens the fields, Save keeps them in
+        // #pallet-edits and makes the preview again; ATL is kept straight away
+        const token = card.dataset.token;
+        const editor = card.querySelector('.pl-bulk-editor');
+        const pencil = card.querySelector('.pl-bulk-edit');
+        const keepEdit = (edit) => {
+            if (edit && Object.keys(edit).length) palletEdits[token] = edit; else delete palletEdits[token];
+            palletEditsField.value = JSON.stringify(palletEdits);
+        };
+        if (pencil && editor) {
+            pencil.addEventListener('click', () => {
+                editor.hidden = !editor.hidden;
+                pencil.setAttribute('aria-expanded', String(!editor.hidden));
+                if (!editor.hidden) editor.querySelector('input').focus();
+            });
+            editor.querySelector('.pl-bulk-save').addEventListener('click', () => {
+                const edit = { ...(palletEdits[token] || {}) };
+                editor.querySelectorAll('input[data-field]').forEach((i) => { edit[i.dataset.field] = i.value.trim(); });
+                keepEdit(edit);
+                refreshPreview();
+            });
+            editor.querySelector('.pl-bulk-cancel').addEventListener('click', () => {
+                editor.querySelectorAll('input[data-field]').forEach((i) => { i.value = i.defaultValue; });
+                editor.hidden = true;
+                pencil.setAttribute('aria-expanded', 'false');
+            });
+            editor.querySelector('.pl-bulk-reset').addEventListener('click', () => { keepEdit(null); refreshPreview(); });
+            editor.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); editor.querySelector('.pl-bulk-save').click(); }
+            }));
+        }
+        const atl = card.querySelector('.pl-bulk-atl');
+        if (atl) atl.addEventListener('click', () => {
+            const on = atl.getAttribute('aria-pressed') !== 'true';
+            atl.setAttribute('aria-pressed', String(on));
+            atl.title = `Authority to leave: ${on ? 'on' : 'off'}. Click to change it.`;
+            keepEdit({ ...(palletEdits[token] || {}), authority_to_leave: on });
+        });
+        // Same address, not in it: Add puts the consignment in; Keep separate sends it on its own and stops the suggestion
+        card.querySelectorAll('.pl-bulk-suggestion').forEach((line) => {
+            const id = line.dataset.id;
+            line.querySelector('.pl-bulk-add').addEventListener('click', (e) => {
+                bulkPacks.set(id, e.target.dataset.token);
+                refreshPreview();
+            });
+            line.querySelector('.pl-bulk-keep').addEventListener('click', () => {
+                editOf(id).bulk_separate = true;
+                tidy(id);
+                refreshPreview();
+            });
+        });
         const service = card.querySelector('.pl-bulk-service');
         if (service) service.addEventListener('change', () => {
             const row = rows.find((r) => r.dataset.id === service.dataset.row);
@@ -3473,7 +3546,8 @@ document.addEventListener('DOMContentLoaded', function () {
 // to its row; it follows every fix.
 document.addEventListener('DOMContentLoaded', function () {
     const panel = document.getElementById('pl-issues');
-    const rows = [...document.querySelectorAll('.pl-con-row')];
+    // A bulk pack's rows (in its card) have no address of their own to fix: they all go to the bulk pack's address
+    const rows = [...document.querySelectorAll('.pl-con-row')].filter((r) => !r.closest('.pl-bulk-table'));
     const allRows = rows;  // problems() lists only the rows not collected from the warehouse
     if (!rows.length) return;
 

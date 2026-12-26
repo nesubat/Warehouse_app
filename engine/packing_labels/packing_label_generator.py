@@ -257,6 +257,8 @@ def _header_field(header):
     # Bulk packs: the stores whose packs go together in one bulk pack (a pallet), a merged cell over their rows holding
     # the bulk pack's own Packing Spec ('Bulk packs:', 'Bulk pack', 'Pallet'). Before 'packing spec': 'Bulk pack spec'
     if BULK_HEADER.fullmatch(h): return 'bulk_pack'
+    # The item's number in the distribution ('Item Number', 'Item No.', 'Item #'): before 'job', 'qty', 'desc'
+    if ITEM_NO_HEADER.fullmatch(h): return 'item_no'
     if 'packing spec' in h: return 'packing_spec'
     if 'job' in h: return 'job_no'
     if 'qty' in h or 'quantity' in h: return 'qty'
@@ -286,8 +288,16 @@ def _header_field(header):
 
 # 'Bulk packs:', 'Bulk pack spec', 'Bulk', 'Pallets', 'Pallet group' (_header_field)
 BULK_HEADER = re.compile(r'(?:bulk(?:\s*packs?)?|pallets?)(?:\s*(?:specs?|groups?|packing\s*specs?))?\s*:?')
+# 'Item Number', 'Item No.', 'Item #', 'Item Num', 'Item Nos' (a vertical header, a horizontal row label)
+ITEM_NO_HEADER = re.compile(r'item\s*(?:numbers?|nos?\.?|num|#)\s*:?')
 # 'P/C', 'P.C.', 'P/Code', 'PCode': a postcode written short (a bare 'PC' isn't one: it could be a piece count)
 POSTCODE_SHORT = re.compile(r'p\s*[/.\\]\s*c(?:ode)?\.?|p\s*code')
+
+
+def item_number(value):
+    """An item number as the label prints it: '12' for 12 or 12.0 from a number cell, anything else as written."""
+    text = " ".join(str(value or '').split())
+    return re.sub(r'^(\d+)\.0+$', r'\1', text)
 
 
 def bulk_pack_reader(ws, col):
@@ -321,7 +331,7 @@ MAPPABLE_FIELDS = (
     ('dim_b', 'Breadth', False), ('dim_l', 'Length', False), ('dim_h', 'Height', False), ('dim_d', 'Depth', False), ('address_1', 'Address Line 1', False), ('address_2', 'Address Line 2', False),
     ('suburb', 'Suburb', False), ('state', 'State', False), ('region', 'Region', False), ('postcode', 'Postcode', False),
     ('country', 'Country', False), ('material', 'Material', False), ('notes', 'Notes', False),
-    ('bulk_pack', 'Bulk packs', False),
+    ('bulk_pack', 'Bulk packs', False), ('item_no', 'Item Number', False),
 )
 
 
@@ -661,7 +671,8 @@ def parse_packing_data(excel_path, header_row, sheet_name=None, columns=None):
         'Address Info': any(k in cols for k in ADDRESS_FIELDS),
         'Material': 'material' in cols,
         'Notes': 'notes' in cols,
-        'Install': 'install' in cols
+        'Install': 'install' in cols,
+        'Item Number': 'item_no' in cols,
     }
 
     if 'packing_spec' not in cols:
@@ -771,6 +782,7 @@ def parse_packing_data(excel_path, header_row, sheet_name=None, columns=None):
 
         item = {
             'job_no': get_val('job_no'),
+            'item_no': item_number(get_val('item_no')),
             'qty': get_val('qty') or "1",
             'desc': get_val('desc'),
             'dimension': dimension,
@@ -824,6 +836,7 @@ def parse_packing_data(excel_path, header_row, sheet_name=None, columns=None):
 
     return pack_groups, last_processed_row, found_headers, warnings
 
+ITEM_NO_FILL = (0.82, 0.82, 0.82)  # the item number's box: grey, so it's never taken for the job number or quantity
 TEXT_STYLES = {
     'desc': (9, "helv", (0, 0, 0)),
     'dimension': (9, "hebo", (0, 0, 0)),
@@ -974,6 +987,22 @@ def _layout_cell(item, attribute_order, cell, text_scale, thumb_scale, draw_page
             if draw_page:
                 _round_rect(draw_page, fitz.Rect(cell.x0 + 3, y, cell.x1 - 3, y + h), 3, fill=(0, 0, 0))
                 _draw_lines(draw_page, lines, inner_x0, inner_x1, y + 3 * text_scale, "hebo", size, (1, 1, 1))
+            y += h + gap
+
+        elif attr == 'item_no':
+            # The item's number in the distribution: how the packers tell the items apart, so it gets a box of its own
+            # as the job number and the quantity have ('ITEM 12', bold on grey), not a line of small text
+            val = _clean(item.get('item_no'))
+            if not val:
+                continue
+            text = val if val.lower().startswith('item') else f"ITEM {val}"
+            size = 15 * text_scale
+            lines = _wrap(text, "hebo", size, inner_w - 8)
+            h = len(lines) * size * LINE + 6 * text_scale
+            if draw_page:
+                _round_rect(draw_page, fitz.Rect(cell.x0 + 3, y, cell.x1 - 3, y + h), 3, color=(0, 0, 0), fill=ITEM_NO_FILL,
+                            width=1.2)
+                _draw_lines(draw_page, lines, inner_x0, inner_x1, y + 3 * text_scale, "hebo", size, (0, 0, 0))
             y += h + gap
 
         elif attr == 'barcode':
@@ -1424,7 +1453,7 @@ def cell_preview(pack_groups, max_px=360):
         # A code box has nothing to scan: no barcode, as _layout_cell draws it
         barcode = '' if item.get('is_code') else item.get('barcode') or _clean(item.get('job_no'))
         items.append({
-            **{k: _clean(item.get(k)) for k in ('job_no', 'qty', 'qty_note', 'desc', 'dimension', 'material', 'install', 'notes')},
+            **{k: _clean(item.get(k)) for k in ('job_no', 'item_no', 'qty', 'qty_note', 'desc', 'dimension', 'material', 'install', 'notes')},
             **{k: _clean(v) for k, v in item.items() if k.startswith('row_')},  # rows of the file offered as blocks
             'barcode': barcode,
             'is_code': bool(item.get('is_code')),  # a code box: no barcode, grouped by allocation or not
@@ -1477,7 +1506,7 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
     doc = fitz.open()
 
     if not attribute_order:
-        attribute_order = ['thumbnail', 'desc', 'dimension', 'job_no', 'barcode', 'qty']
+        attribute_order = ['thumbnail', 'desc', 'dimension', 'item_no', 'job_no', 'barcode', 'qty']
 
     assign_label_numbers(pack_groups)
     assign_barcodes(pack_groups)

@@ -1911,7 +1911,12 @@ The page and the labels say **bulk pack** ('BULK PACK 1'); the code keeps its ol
   `con_row(c, in_bulk)` macro: in the table for the rest, in the card (`.pl-bulk-table`, `.pl-bulk-member`) for a bulk
   pack's, which the table leaves out (`_table_group_heads` moves a same-receiver heading to its first row still there).
   In a card a row is compact: a tick box (`.pl-bulk-check`) and ▸ (`.pl-bulk-toggle`, `.pl-bulk-open` shows its pack
-  boxes, no weight boxes), ✏️ as usual; its switch, picker and service are hidden. Split (section 11) takes the ticked
+  boxes, no weight boxes); its ✏️, ATL, tags, address suggestions, switch, picker and service are hidden, and the To
+  check list leaves it out (section 25): they all go to the bulk pack's address. The card's own ✏️ (`.pl-bulk-edit`,
+  `.pl-bulk-editor`) and ATL (`.pl-bulk-atl`) edit the entry: `#pallet-edits` -> `_pallet_edits` -> `mark_pallets`'
+  `pallet_edits` {token: fields}, on top of its first addressed consignment's address (a bulk pack with none gets one
+  this way). Suggestions (`p['suggested']`, `.pl-bulk-suggest`): Add (its edit's `pallet` = the token) or Keep
+  separate (`bulk_separate`: out of the pallet sets, never suggested again, a "Sent on its own" tag; sent as usual). Split (section 11) takes the ticked
   rows out (`pallet: false`, or the edit dropped) and clicks Update Previews; the table's filters and Apply to shown
   leave the cards' rows alone (`tableRows`). `_pallet_order` (app.py) puts a set's rows together under a
   `.pl-pallet-row` amber banner (Combine into a bulk pack / Split all). Every table row has a `.pl-pallet-switch`
@@ -1920,6 +1925,13 @@ The page and the labels say **bulk pack** ('BULK PACK 1'); the code keeps its ol
   `paint` numbers bulk packs as Generate does and shows `#pl-bulk-stale` (Update Previews) once they differ from the
   cards.
 - **Tests**: `tests/test_pallets.py`, `tests/test_bulk_packs.py`.
+
+**Item numbers** (`item_no`): a vertical header `ITEM_NO_HEADER` ('Item Number', 'Item No.', 'Item #'), a horizontal row
+labelled so (`ROW_LABELS`), or a row with no label holding a different whole number under every item column (two or more
+columns; the nearest the stores; `found['Item number row']` says which, on the tab's card). `item_number()` writes 12.0
+as 12. The item box draws it as `ITEM 12`, bold on grey (`ITEM_NO_FILL`), a box of its own like the job number's;
+`cell_preview` and script.js section 10 draw it the same. Default block order: thumbnail, desc, dimension, item_no,
+job_no, barcode, qty.
 
 ### 10.19 Back up & move data (`data_transfer.py`, `/data-transfer`)
 
