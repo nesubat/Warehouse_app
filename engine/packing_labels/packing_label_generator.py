@@ -991,13 +991,12 @@ def _layout_cell(item, attribute_order, cell, text_scale, thumb_scale, draw_page
 
         elif attr == 'item_no':
             # The item's number in the distribution: how the packers tell the items apart, so it gets a box of its own
-            # as the job number and the quantity have ('ITEM 12', bold on grey), not a line of small text
+            # as the job number and the quantity have (the number alone, bold on grey), not a line of small text
             val = _clean(item.get('item_no'))
             if not val:
                 continue
-            text = val if val.lower().startswith('item') else f"ITEM {val}"
             size = 15 * text_scale
-            lines = _wrap(text, "hebo", size, inner_w - 8)
+            lines = _wrap(val, "hebo", size, inner_w - 8)
             h = len(lines) * size * LINE + 6 * text_scale
             if draw_page:
                 _round_rect(draw_page, fitz.Rect(cell.x0 + 3, y, cell.x1 - 3, y + h), 3, color=(0, 0, 0), fill=ITEM_NO_FILL,
@@ -1652,13 +1651,21 @@ def generate_packing_labels(pack_groups, output_pdf_path="packing_labels.pdf", a
                             return [(text, size)]
 
                         if pallet:
-                            who = " ".join(str(pallet.get('receiver') or store or '').split())
-                            attn = " ".join(str(pallet.get('contact') or '').split())
+                            # Under the name and the pack's number: where the whole bulk pack goes, as its courier CSV
+                            # entry has it (receiver, Attn, full address), smaller. A label map from before 'to' has
+                            # the pack's own receiver instead
+                            to = pallet.get('to') or {'receiver': pallet.get('receiver') or store, 'contact': pallet.get('contact')}
+                            who = " ".join(str(to.get('receiver') or '').split())
+                            attn = " ".join(str(to.get('contact') or '').split())
+                            where = " ".join(str(to.get('address') or '').split())
+                            if to.get('address') is not None and not to.get('complete', True):
+                                where = (where + " - " if where else '') + "ADDRESS NOT COMPLETE"
                             blocks = [one_line(_latin(pallet['name']), 40, 12),
                                       # This pack's number on the pallet: a '2 x' pack counts once
                                       fitted(f"PACK {pallet['x']} OF {pallet['n']}", 26, 12, 1),
-                                      fitted(_latin(who), 18, 10, 2),
-                                      fitted(_latin(f"Attn {attn}") if attn else '', 14, 9, 2)]
+                                      fitted(_latin(who), 14, 9, 2),
+                                      fitted(_latin(f"Attn {attn}") if attn else '', 11, 8, 2),
+                                      fitted(_latin(where), 11, 8, 4)]
                         else:
                             blocks = [fitted(_latin(info['collect']), 26, 12, 3),
                                       fitted(_latin(" ".join(str(store).split())), 18, 10, 3),

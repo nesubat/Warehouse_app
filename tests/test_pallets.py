@@ -148,7 +148,9 @@ def test_the_job_report_lists_pallets_and_never_calls_them_left_out(monkeypatch,
     assert ("Bulk Pack 1", "5 packs") in report['facts']
 
 
-def test_the_pallet_box_names_who_the_pack_is_for_not_the_address(tmp_path):
+def test_the_bulk_pack_box_names_where_the_bulk_pack_goes_as_its_courier_csv_entry_has_it(tmp_path):
+    """Every pack's label in a bulk pack names the receiver, Attn and full address of the bulk pack's courier CSV entry
+    (smaller than its name and pack number), whoever the pack itself is for: that goes on the label's Deliver to line."""
     from engine.packing_labels.packing_label_generator import MARGIN, ZONE_A_W, ZONE_A_H
     groups = {'a': _group('King Living Bondi', '12 Hall Street', 2, contact='Sam Lee'),
               'b': _group('John Smith', '12 Hall Street', 3, contact='Amy')}
@@ -158,10 +160,15 @@ def test_the_pallet_box_names_who_the_pack_is_for_not_the_address(tmp_path):
     pdf = tmp_path / 'labels.pdf'
     generate_packing_labels(groups, str(pdf), ['job_no', 'qty'], addresses)
     box = fitz.Rect(MARGIN, MARGIN, MARGIN + ZONE_A_W, MARGIN + ZONE_A_H)
-    panels = [" ".join(p.get_text(clip=box).split()) for p in fitz.open(pdf)]
-    assert panels[0] == "BULK PACK 1 PACK 1 OF 2 King Living Bondi Attn Sam Lee"
-    assert panels[1] == "BULK PACK 1 PACK 2 OF 2 John Smith Attn Amy"
-    assert not any('Hall' in t for t in panels)
+    doc = fitz.open(pdf)
+    panels = [" ".join(p.get_text(clip=box).split()) for p in doc]
+    to = "King Living Bondi Attn Sam Lee 12 Hall Street, BONDI, NSW, 2026"  # #1's: the bulk pack's courier CSV entry
+    assert panels[0] == f"BULK PACK 1 PACK 1 OF 2 {to}"
+    assert panels[1] == f"BULK PACK 1 PACK 2 OF 2 {to}"
+    assert "Deliver to: John Smith" in doc[1].get_text()  # the pack's own person, outside the box
+    sizes = {s['text']: s['size'] for b in doc[0].get_text('dict', clip=box)['blocks'] for ln in b.get('lines', [])
+             for s in ln['spans']}
+    assert sizes['King Living Bondi'] <= 14 and sizes['12 Hall Street, BONDI, NSW, 2026'] <= 11 < sizes['PACK 1 OF 2']
 
 
 def test_the_foot_row_chips_never_run_into_the_packing_spec_box(tmp_path):

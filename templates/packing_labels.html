@@ -484,7 +484,7 @@
                         <span class="metric-badge">Unique Stores: {{ bp.total_stores }}</span>
                         {% if horizontal_mode and bp.found_headers.packs %}
                         <span class="metric-badge">Packs: {% for name, cols in bp.found_headers.packs.items() %}{{ name }} ({{ cols }}){{ ', ' if not loop.last }}{% endfor %}</span>
-                        {% if bp.found_headers.get('Item number row') %}<span class="metric-badge" title="Printed on each item box in a grey box of its own (ITEM 12)">Item numbers: {{ bp.found_headers.get('Item number row') }}</span>{% endif %}
+                        {% if bp.found_headers.get('Item number row') %}<span class="metric-badge" title="Printed on each item box in a grey box of its own">Item numbers: {{ bp.found_headers.get('Item number row') }}</span>{% endif %}
                         <span class="metric-badge">Rows: job {{ bp.found_headers.rows.job }} · pack {{ bp.found_headers.rows.pack }} · stores {{ bp.found_headers.rows.stores }}</span>
                         <span class="metric-badge">Codes: {{ bp.found_headers.codes|join(', ') }}</span>
                         {% endif %}
@@ -610,7 +610,7 @@
                        (script.js sections 11 and 13) #}
                     {% if courier.pallets %}
                     <div class="pl-bulk" id="pl-bulk">
-                        <div class="pl-bulk-head"><strong>Bulk packs</strong> <span class="issue-detail">— {{ courier.pallets|length }} bulk pack{{ '' if courier.pallets|length == 1 else 's' }} (a pallet or a bigger box). Each is one entry in the courier CSV: its courier label goes on the bulk pack and isn't stitched. The packs in it get no courier label; their labels say BULK PACK 1 and PACK 3 OF 6 in its colour. Tick consignments and Split to take them out; ▸ shows a consignment's packs.</span></div>
+                        <div class="pl-bulk-head"><strong>Bulk packs</strong> <span class="issue-detail">— {{ courier.pallets|length }} bulk pack{{ '' if courier.pallets|length == 1 else 's' }} (a pallet or a bigger box). Each is one entry in the courier CSV: its courier label goes on the bulk pack and isn't stitched. The packs in it get no courier label; their labels say BULK PACK 1, PACK 3 OF 6 and where the bulk pack goes, in its colour. Tick consignments and Split to take them out; ▸ shows a consignment's packs.</span></div>
                         <p class="pl-bulk-stale" id="pl-bulk-stale" hidden>Bulk packs or a Packing Spec changed: 🔄 Update Previews to see the courier CSV entries as they are now.</p>
                         {% for p in courier.pallets %}
                         <div class="pl-bulk-card" data-token="{{ p.token }}" style="--pallet-fill: {{ p.colour.fill }}; --pallet-ink: {{ p.colour.ink }};">
@@ -867,7 +867,7 @@
                                a grey box of its own on the label, before the job number #}
                             {% if fh.get('Item Number') %}
                             <div class="sortable-item" draggable="true" data-id="item_no" title="The item's number in the file{% if fh.get('Item number row') %} ({{ fh.get('Item number row') }}){% endif %}"><span class="badge-text">Item Number</span>
-                                <div class="cell-only-styling pl-cell-itemno">ITEM 12</div>
+                                <div class="cell-only-styling pl-cell-itemno">12</div>
                             </div>
                             {% elif lay.item_no %}
                             <div class="sortable-item" draggable="true" data-id="{{ lay.item_no.id }}" title="What row {{ lay.item_no.id[4:] }} of the file says for each item"><span class="badge-text">{{ lay.item_no.label }}</span>

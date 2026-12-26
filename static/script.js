@@ -966,11 +966,10 @@ function cellPreview(box, getOrder) {
                 drawLines(ctx, lines, x0, x1, y + 3 * textScale, true, size, '#fff');
             }
             y += h + gap;
-        } else if (attr === 'item_no') {  // the item number: bold on grey, a box of its own (as the PDF draws it)
+        } else if (attr === 'item_no') {  // the item number alone, bold on grey, a box of its own (as the PDF draws it)
             if (!item.item_no) return y;
             const size = 15 * textScale;
-            const text = /^item/i.test(item.item_no) ? item.item_no : `ITEM ${item.item_no}`;
-            const lines = wrap(ctx, text, true, size, innerW - 8);
+            const lines = wrap(ctx, item.item_no, true, size, innerW - 8);
             const h = lines.length * size * LINE + 6 * textScale;
             if (draw) {
                 roundRect(ctx, 3, y, CW - 3, y + h, 3);

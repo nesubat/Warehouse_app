@@ -447,7 +447,7 @@ def test_a_vertical_files_item_number_column_is_read():
     assert _header_field("Item Name") != 'item_no' and _header_field("Job Number") == 'job_no'
 
 
-def test_the_item_number_prints_in_a_grey_box_of_its_own_beside_the_job_number(tmp_path):
+def test_the_item_number_prints_alone_in_a_grey_box_of_its_own_beside_the_job_number(tmp_path):
     from engine.packing_labels.packing_label_generator import cell_preview, generate_packing_labels, ITEM_NO_FILL
     from test_pallets import _group
     groups = {'a': _group('Store A', '12 Hall Street', 2)}
@@ -455,12 +455,11 @@ def test_the_item_number_prints_in_a_grey_box_of_its_own_beside_the_job_number(t
     pdf = tmp_path / 'labels.pdf'
     generate_packing_labels(groups, str(pdf), ['item_no', 'job_no', 'qty'])
     page = fitz.open(pdf)[0]
-    assert "ITEM 12" in page.get_text()
+    assert "ITEM" not in page.get_text()  # the number alone
     grey = [d for d in page.get_drawings() if d.get('fill') and all(abs(a - b) < 0.01 for a, b in zip(d['fill'], ITEM_NO_FILL))]
     assert len(grey) == 1  # its box: grey, never the job number's black or the quantity's outline
     box = grey[0]['rect']
-    hit = page.search_for("ITEM 12")[0]
-    assert box.contains(hit)
+    assert page.get_text(clip=box).split() == ['12']
     assert cell_preview(groups)['items'][0]['item_no'] == '12'  # the live preview draws it too
 
 

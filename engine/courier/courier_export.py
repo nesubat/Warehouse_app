@@ -566,6 +566,7 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
                   'weight_kg': carton_weight(weights.get(f"pallet:{p['token']}"), r['weight_kg']),
                   'weight_default': r['weight_kg'], 'item_type': r['item_type'], 'spec_kind': r['kind'],
                   'goes_to': home['number'] if home else None, 'destination': dest if home else None,
+                  'first_destination': dest,  # as far as it goes, for the labels while it isn't complete
                   'edited': bool(own), 'suggested': [],
                   'service_code_used': home.get('service_code_used', '') if home else '',
                   'numbers': [c['number'] for c in members]})
@@ -578,9 +579,16 @@ def mark_pallets(consignments, cartons, edits, resolve_spec=None, weights=None, 
     for packs in on.values():
         for i, x in enumerate(packs, 1):
             p = pallet_of[x['consignment']]
-            # Who this pack is for: its label's pallet box names them. Packs are counted, not boxes ('2 x' is one)
+            # 'to': who and where the bulk pack goes, as its courier CSV entry has it: its labels' courier box says so
+            # (every pack in it goes there). 'receiver' / 'contact': who this pack itself is for (the label's Deliver
+            # to line). Packs are counted, not boxes ('2 x' is one)
+            d = p['destination'] or p['first_destination']
             x['pallet'] = {**{k: p[k] for k in PALLET_KEYS}, 'x': i, 'boxes': 1, 'n': len(packs),
-                           'receiver': x['receiver'], 'contact': x['contact']}
+                           'receiver': x['receiver'], 'contact': x['contact'],
+                           'to': {'receiver': d.get('receiver', ''), 'contact': d.get('contact', ''),
+                                  'address': one_line(d) + ('' if (d.get('country') or 'AU').upper() == 'AU'
+                                                            else f", {d['country']}"),
+                                  'complete': bool(p['destination'])}}
 
     # Suggestions: people at a pallet's address left off it, and people at one address on no pallet at all
     seen = set()

@@ -1900,7 +1900,9 @@ The page and the labels say **bulk pack** ('BULK PACK 1'); the code keeps its ol
 - **Colours** (`collectors.PALLET_PALETTE`, `pallet_colour`): strong fills with white ink, none a yellow, light blue or
   green and none in `PALETTE`, so a bulk pack is never taken for a collection.
 - **Labels** (`generate_packing_labels`, `addresses[pack]['pallet']`): the courier region filled in the bulk pack's
-  colour with `BULK PACK 1` (one line: its size shrinks to fit), `PACK 3 OF 6` and the pack's own receiver and Attn. A
+  colour with `BULK PACK 1` (one line: its size shrinks to fit), `PACK 3 OF 6` and, smaller, where the bulk pack goes
+  (`x['pallet']['to']`: its courier CSV entry's receiver, Attn and full address; 'ADDRESS NOT COMPLETE' while it has no
+  postcode). The pack's own store and Deliver to line stay under the box (`x['pallet']['receiver']`). A
   `2 x` pack in a bulk pack is one pack: one set of
   pages, no `BOX 1 OF 2` watermark or chip (those are for boxes sent one by one, each with its courier label).
 - **Report**: `pallet_summary()` -> "Bulk packs - one courier CSV entry each" with each bulk pack's spec, size, weight,
@@ -1929,7 +1931,7 @@ The page and the labels say **bulk pack** ('BULK PACK 1'); the code keeps its ol
 **Item numbers** (`item_no`): a vertical header `ITEM_NO_HEADER` ('Item Number', 'Item No.', 'Item #'), a horizontal row
 labelled so (`ROW_LABELS`), or a row with no label holding a different whole number under every item column (two or more
 columns; the nearest the stores; `found['Item number row']` says which, on the tab's card). `item_number()` writes 12.0
-as 12. The item box draws it as `ITEM 12`, bold on grey (`ITEM_NO_FILL`), a box of its own like the job number's;
+as 12. The item box draws the number alone ('12'), bold on grey (`ITEM_NO_FILL`), a box of its own like the job number's;
 `cell_preview` and script.js section 10 draw it the same. Default block order: thumbnail, desc, dimension, item_no,
 job_no, barcode, qty.
 
