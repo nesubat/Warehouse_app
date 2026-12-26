@@ -706,7 +706,7 @@ def test_labels_from_a_packing_sheets_project_use_its_final_file_and_signature_l
 
 
 def test_kinds_and_item_number_rows_go_in_the_item_box_by_default(client, tmp_path):
-    """Horizontal files: a 'Kinds' row after the description and the Item Number (its own block, a grey box on the label)
+    """Horizontal files: a 'Kinds' row after the description and the Item Number (its own block, large and bold on the label)
     after the dimensions, when the sheet has them; other rows stay in the pool on the left."""
     from openpyxl import load_workbook
     c, app_module, projects = client

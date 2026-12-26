@@ -836,7 +836,6 @@ def parse_packing_data(excel_path, header_row, sheet_name=None, columns=None):
 
     return pack_groups, last_processed_row, found_headers, warnings
 
-ITEM_NO_FILL = (0.82, 0.82, 0.82)  # the item number's box: grey, so it's never taken for the job number or quantity
 TEXT_STYLES = {
     'desc': (9, "helv", (0, 0, 0)),
     'dimension': (9, "hebo", (0, 0, 0)),
@@ -990,8 +989,8 @@ def _layout_cell(item, attribute_order, cell, text_scale, thumb_scale, draw_page
             y += h + gap
 
         elif attr == 'item_no':
-            # The item's number in the distribution: how the packers tell the items apart, so it gets a box of its own
-            # as the job number and the quantity have (the number alone, bold on grey), not a line of small text
+            # The item's number in the distribution: how the packers tell the items apart, so it's printed large and bold
+            # (the number alone, centred, no box), not a line of small text
             val = _clean(item.get('item_no'))
             if not val:
                 continue
@@ -999,8 +998,6 @@ def _layout_cell(item, attribute_order, cell, text_scale, thumb_scale, draw_page
             lines = _wrap(val, "hebo", size, inner_w - 8)
             h = len(lines) * size * LINE + 6 * text_scale
             if draw_page:
-                _round_rect(draw_page, fitz.Rect(cell.x0 + 3, y, cell.x1 - 3, y + h), 3, color=(0, 0, 0), fill=ITEM_NO_FILL,
-                            width=1.2)
                 _draw_lines(draw_page, lines, inner_x0, inner_x1, y + 3 * text_scale, "hebo", size, (0, 0, 0))
             y += h + gap
 

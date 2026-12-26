@@ -447,8 +447,8 @@ def test_a_vertical_files_item_number_column_is_read():
     assert _header_field("Item Name") != 'item_no' and _header_field("Job Number") == 'job_no'
 
 
-def test_the_item_number_prints_alone_in_a_grey_box_of_its_own_beside_the_job_number(tmp_path):
-    from engine.packing_labels.packing_label_generator import cell_preview, generate_packing_labels, ITEM_NO_FILL
+def test_the_item_number_prints_alone_large_and_bold_with_no_box(tmp_path):
+    from engine.packing_labels.packing_label_generator import cell_preview, generate_packing_labels
     from test_pallets import _group
     groups = {'a': _group('Store A', '12 Hall Street', 2)}
     groups['a']['items'][0]['item_no'] = '12'
@@ -456,10 +456,11 @@ def test_the_item_number_prints_alone_in_a_grey_box_of_its_own_beside_the_job_nu
     generate_packing_labels(groups, str(pdf), ['item_no', 'job_no', 'qty'])
     page = fitz.open(pdf)[0]
     assert "ITEM" not in page.get_text()  # the number alone
-    grey = [d for d in page.get_drawings() if d.get('fill') and all(abs(a - b) < 0.01 for a, b in zip(d['fill'], ITEM_NO_FILL))]
-    assert len(grey) == 1  # its box: grey, never the job number's black or the quantity's outline
-    box = grey[0]['rect']
-    assert page.get_text(clip=box).split() == ['12']
+    span = next(s for b in page.get_text('dict')['blocks'] for ln in b.get('lines', []) for s in ln['spans'] if s['text'] == '12')
+    assert round(span['size']) == 15 and 'Bold' in span['font']  # large and bold, as the job number
+    cell = next(d['rect'] for d in page.get_drawings() if d['rect'].contains(fitz.Rect(span['bbox'])) and d['rect'].height > 100)
+    filled = [d for d in page.get_drawings() if d.get('fill') and cell.contains(d['rect']) and d['rect'].intersects(fitz.Rect(span['bbox']))]
+    assert not filled  # no box behind it: only the job number's black box and the quantity's outline have one
     assert cell_preview(groups)['items'][0]['item_no'] == '12'  # the live preview draws it too
 
 

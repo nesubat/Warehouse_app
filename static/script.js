@@ -966,20 +966,12 @@ function cellPreview(box, getOrder) {
                 drawLines(ctx, lines, x0, x1, y + 3 * textScale, true, size, '#fff');
             }
             y += h + gap;
-        } else if (attr === 'item_no') {  // the item number alone, bold on grey, a box of its own (as the PDF draws it)
+        } else if (attr === 'item_no') {  // the item number alone, large and bold, centred, no box (as the PDF draws it)
             if (!item.item_no) return y;
             const size = 15 * textScale;
             const lines = wrap(ctx, item.item_no, true, size, innerW - 8);
             const h = lines.length * size * LINE + 6 * textScale;
-            if (draw) {
-                roundRect(ctx, 3, y, CW - 3, y + h, 3);
-                ctx.fillStyle = '#d1d1d1';
-                ctx.fill();
-                ctx.lineWidth = 1.2;
-                ctx.strokeStyle = '#000';
-                ctx.stroke();
-                drawLines(ctx, lines, x0, x1, y + 3 * textScale, true, size, '#000');
-            }
+            if (draw) drawLines(ctx, lines, x0, x1, y + 3 * textScale, true, size, '#000');
             y += h + gap;
         } else if (attr === 'barcode') {
             const modules = item.modules;

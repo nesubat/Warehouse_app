@@ -2312,8 +2312,8 @@ a.ab-btn { display: inline-block; text-decoration: none; }
 .pl-page .pl-pallet-mixed { display: block; margin-top: 3px; color: #9a6700; font-size: 11px; }
 .pl-page .pl-pallet-mixed[hidden] { display: none; }
 
-/* The item number block in the cell layout: a grey box, as it prints */
-.pl-page .pl-cell-itemno { margin: 2px 3px; padding: 3px 6px; border: 1px solid #000; border-radius: 3px; background: #d1d1d1; color: #000; font-weight: 700; text-align: center; }
+/* The item number block in the cell layout: large and bold, no box, as it prints */
+.pl-page .pl-cell-itemno { margin: 2px 3px; padding: 3px 6px; color: #000; font-size: 15px; font-weight: 700; text-align: center; }
 
 /* Bulk packs above the consignment table: a card per bulk pack in its colour, with its courier CSV entry (address,
    service, Packing Spec, size, weight) and its consignments' rows, compact: a tick box for Split, ▸ for their packs */

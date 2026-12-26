@@ -484,7 +484,7 @@
                         <span class="metric-badge">Unique Stores: {{ bp.total_stores }}</span>
                         {% if horizontal_mode and bp.found_headers.packs %}
                         <span class="metric-badge">Packs: {% for name, cols in bp.found_headers.packs.items() %}{{ name }} ({{ cols }}){{ ', ' if not loop.last }}{% endfor %}</span>
-                        {% if bp.found_headers.get('Item number row') %}<span class="metric-badge" title="Printed on each item box in a grey box of its own">Item numbers: {{ bp.found_headers.get('Item number row') }}</span>{% endif %}
+                        {% if bp.found_headers.get('Item number row') %}<span class="metric-badge" title="Printed on each item box, large and bold">Item numbers: {{ bp.found_headers.get('Item number row') }}</span>{% endif %}
                         <span class="metric-badge">Rows: job {{ bp.found_headers.rows.job }} · pack {{ bp.found_headers.rows.pack }} · stores {{ bp.found_headers.rows.stores }}</span>
                         <span class="metric-badge">Codes: {{ bp.found_headers.codes|join(', ') }}</span>
                         {% endif %}
@@ -864,7 +864,7 @@
                             {% else %}<div class="sortable-item empty-field" draggable="true" data-id="empty"><span class="badge-text">Empty Field</span><div class="cell-only-styling pl-cell-empty">Empty Field (Drag Here)</div></div>{% endif %}
 
                             {# The item number (an Item Number row or column, or a row of different whole numbers with no label):
-                               a grey box of its own on the label, before the job number #}
+                               large and bold on the label, before the job number #}
                             {% if fh.get('Item Number') %}
                             <div class="sortable-item" draggable="true" data-id="item_no" title="The item's number in the file{% if fh.get('Item number row') %} ({{ fh.get('Item number row') }}){% endif %}"><span class="badge-text">Item Number</span>
                                 <div class="cell-only-styling pl-cell-itemno">12</div>

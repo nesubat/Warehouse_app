@@ -1931,7 +1931,7 @@ The page and the labels say **bulk pack** ('BULK PACK 1'); the code keeps its ol
 **Item numbers** (`item_no`): a vertical header `ITEM_NO_HEADER` ('Item Number', 'Item No.', 'Item #'), a horizontal row
 labelled so (`ROW_LABELS`), or a row with no label holding a different whole number under every item column (two or more
 columns; the nearest the stores; `found['Item number row']` says which, on the tab's card). `item_number()` writes 12.0
-as 12. The item box draws the number alone ('12'), bold on grey (`ITEM_NO_FILL`), a box of its own like the job number's;
+as 12. The item box draws the number alone ('12'), large and bold (15 pt), centred, no box;
 `cell_preview` and script.js section 10 draw it the same. Default block order: thumbnail, desc, dimension, item_no,
 job_no, barcode, qty.
 
