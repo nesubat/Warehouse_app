@@ -1,0 +1,11 @@
+{
+  "about": "Dummy packing sheet for testing printiq_status.py: make_dummy_sheet.py builds the workbook from this. 'J488298-01..06' means J488298-01 to J488298-06. A job number listed in more than one pack is shared: it gets Packing Sheets' red and its 'Shared with' note.",
+  "file_name": "Dummy Packing Sheet J488298 J488450.xlsx",
+  "packs": [
+    {"header": "Running Zones | Pack 1", "jobs": ["J488298-01..06"]},
+    {"header": "Running Zones | Pack 2", "jobs": ["J488298-07..12", "J488450-01..03"]},
+    {"header": "Running Zones | Pack 3", "jobs": ["J488298-13..20"]},
+    {"header": "Window Display | Pack 1", "jobs": ["J488298-05", "J488450-04..12"]},
+    {"header": "Window Display | Pack 2", "jobs": ["J488298-15", "J488450-03", "J488450-13..21", "J488298-09"]}
+  ]
+}

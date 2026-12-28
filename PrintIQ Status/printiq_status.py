@@ -1,0 +1,700 @@
+"""
+Fill printIQ job statuses into the job number tab of a workbook you have open in
+Excel. Does not edit jobs in printIQ.
+
+  pip install playwright pywin32           (uses your installed Chrome and Excel)
+  python printiq_status.py                 (lists your open workbooks to choose from)
+
+printIQ opens in its own Chrome window, separate from your everyday Chrome.
+First run: log in there, then do ONE search by hand so the script learns which
+search box and button to use. Later runs repeat that search by themselves.
+
+Searches only the series number (J486544), then matches each item (-01, -001).
+Fills Status, Factory Location and Last Updated (added if missing), colours rows
+green if ready to pack and red if not, saves, and prints which packs are ready.
+"Series J486544" sub-headings, a "Job Series" heading and the series list under it
+are labels: never searched or coloured. Packing Sheets' "Shared with" notes move to
+the right end, after the status columns, and keep their own colour.
+A copy of the workbook from just before the changes is kept in
+%LOCALAPPDATA%\\printiq_status\\backups.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlparse
+
+import pywintypes
+import win32com.client
+from playwright.sync_api import Error, sync_playwright
+
+BOARD = "https://dashinggroup.printiq.com/Boards/AllJobsBoard.aspx"
+JOB = re.compile(r"\bJ\d{5,7}(?:-\d{1,3})?\b", re.I)
+
+# ---- Packing rules: edit here if printIQ's wording changes ----
+READY_ANY = ("finished production",)         # ready at every factory location
+READY_LARGE_ONLY = ("packaging ready",)      # ready only if made in Large Format
+LARGE = "large format"
+GREEN, RED = 0xCEEFC6, 0xCEC7FF              # Excel wants blue-green-red order
+HEADERS = ("Status", "Factory Location", "Last Updated")
+# Packing Sheets' note beside a job number used in more than one pack: "⚠ Shared with: Tab | Pack 2"
+SHARED = re.compile(r"^\W*shared with\b", re.I)
+# Rows that only label series: "Series J486544" (under each pack) and "Job Series" (top of the tab)
+SERIES_LABEL = re.compile(r"^(?:job\s+)?series\b", re.I)
+JOB_SERIES = re.compile(r"^job\s+series\b", re.I)
+
+DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "printiq_status"
+SESSION = DATA / "session.json"    # login cookies: treat like a password
+CONTROLS = DATA / "controls.json"  # which box/buttons to use
+BACKUPS = DATA / "backups"
+
+# Finds each job number, then the cell in its row that sits under "Status".
+READ_GRID = r"""() => {
+  const text = e => (e.innerText || '').trim();
+  const shown = e => e.getClientRects().length > 0;
+  const all = [...document.querySelectorAll('th,td,div,span,a')].filter(shown);
+  const head = all.filter(e => text(e) === 'Status').find(e => {
+    for (let p = e, i = 0; p && i < 8; p = p.parentElement, i++)
+      if (/Job No/.test(text(p))) return true;
+    return false;
+  });
+  if (!head) return null;
+  const cell = head.closest('th,td,[role=columnheader]') || head;
+  const h = cell.getBoundingClientRect(), mid = h.left + h.width / 2;
+  const out = {};
+  for (const e of all) {
+    if (!/^J\d+(-\d+)?$/i.test(text(e))) continue;
+    const row = e.closest('tr,[role=row]');
+    if (!row) continue;
+    const cells = row.matches('tr') ? [...row.cells]
+                                   : [...row.querySelectorAll('[role=gridcell]')];
+    const hit = cells.find(c => {
+      const r = c.getBoundingClientRect();
+      return r.left <= mid && r.right >= mid;
+    });
+    if (hit) out[text(e).toUpperCase()] = text(hit);
+  }
+  return out;
+}"""
+
+# Reads Factory Location from the box shown for this job (and only this job).
+LOCATION = r"""job => {
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) {
+    if (!/Factory Location/i.test(w.currentNode.data)) continue;
+    let e = w.currentNode.parentElement;
+    if (!e.getClientRects().length || getComputedStyle(e).visibility === 'hidden') continue;
+    for (let i = 0; e && i < 6; e = e.parentElement, i++) {
+      const t = e.innerText || '';
+      const no = t.match(/Job No:\s*(J[\d-]+)/i);
+      if (!no) continue;
+      const loc = t.match(/Factory Location:[^\S\n]*\n?[^\S\n]*([^\n]+)/i);
+      if (no[1].toUpperCase() === job && loc) return loc[1].trim();
+      break;
+    }
+  }
+  return '';
+}"""
+
+# Finds and tags the "next page" control. Never one inside a job's row or a calendar.
+NEXT = r"""current => {
+  document.querySelectorAll('[data-piq-next]').forEach(e => e.removeAttribute('data-piq-next'));
+  const ok = e => e.getClientRects().length && !e.disabled
+    && !e.closest('[class*=disabled i],[aria-disabled=true],[class*=calendar i],[class*=datepicker i]')
+    && !/J\d{5,}/.test((e.closest('tr,[role=row]') || e).innerText || '');
+  const all = [...document.querySelectorAll('a,button,input,[role=button]')].filter(ok);
+  const names = e => [e.title, e.getAttribute('aria-label'), e.alt, e.value, e.innerText]
+    .map(t => (t || '').trim());
+  let hit = all.find(e => /\brgPageNext\b/.test(e.className)
+    || names(e).some(t => /^((go to (the )?)?next( page)?\s*[>\u203a\u00bb]*|[>\u203a])$/i.test(t)));
+  // Otherwise a plain row of page numbers: 1 2 3 ...
+  hit = hit || all.find(e => (e.innerText || '').trim() === String(current + 1)
+    && /^[\d\s.\u2026<>|\u00ab\u00bb\u2039\u203a]+$/.test(
+        (e.closest('ul,tr,td,div') || e).innerText || ''));
+  if (hit) hit.setAttribute('data-piq-next', '1');
+  return !!hit;
+}"""
+
+# During setup only: note which controls you click in your one manual search.
+RECORD = r"""() => {
+  if (window.__rec) return; window.__rec = true;
+  const path = e => {
+    if (e.id) return '#' + CSS.escape(e.id);
+    const parts = [];
+    for (; e && e.nodeType === 1; e = e.parentElement) {
+      if (e.id) { parts.unshift('#' + CSS.escape(e.id)); break; }
+      let n = 1, s = e;
+      while ((s = s.previousElementSibling)) if (s.tagName === e.tagName) n++;
+      parts.unshift(e.tagName.toLowerCase() + ':nth-of-type(' + n + ')');
+    }
+    return parts.join(' > ');
+  };
+  document.addEventListener('click', ev => {
+    if (!ev.isTrusted) return;
+    const e = ev.target.closest('input,button,a,label') || ev.target;
+    const box = e.matches('input') && /^(text|search)$/.test(e.type);
+    window.__note({css: path(e), box,
+      label: (e.innerText || e.value || e.placeholder || e.type || '').trim().slice(0, 40)});
+  }, true);
+}"""
+
+
+def excel(action):
+    """Do something in Excel, waiting if it's busy (e.g. you're typing in a cell)."""
+    told = False
+    while True:
+        try:
+            return action()
+        except pywintypes.com_error as e:
+            if e.hresult not in (-2147418111, -2147417846, -2146777998):
+                raise
+            if not told:
+                print("Excel is busy. Finish typing in the cell or close any open box...")
+                told = True
+            time.sleep(1)
+
+
+def pick_workbook():
+    """Choose from the workbooks open in Excel right now."""
+    while True:
+        try:
+            app = win32com.client.GetActiveObject("Excel.Application")
+            books = excel(lambda: list(app.Workbooks))
+        except pywintypes.com_error:
+            books = []
+        if not books:
+            input("No open workbook found. Open it in Excel (click Enable Editing if you "
+                  "see that), then press Enter... ")
+            continue
+        print("Workbooks open in Excel:")
+        for i, b in enumerate(books, 1):
+            print(f"  {i}. {b.Name}{'  (read-only)' if b.ReadOnly else ''}")
+        answer = input("Type a number, or press Enter to refresh the list: ").strip()
+        if not (answer.isdigit() and 1 <= int(answer) <= len(books)):
+            continue
+        book = books[int(answer) - 1]
+        if book.ReadOnly or not book.Path:
+            print("That one can't be saved: it's read-only or has never been saved.\n")
+            continue
+        return book
+
+
+def sheet_rows(ws):
+    """Every row of the tab from row 1, column A, as tuples of values."""
+    used = ws.UsedRange
+    values = used.Value
+    if not isinstance(values, tuple):  # a single cell comes back bare
+        values = ((values,),)
+    left = (None,) * (used.Column - 1)
+    return [()] * (used.Row - 1) + [left + tuple(row) for row in values]
+
+
+def read_jobs(book, sheet):
+    """Reads the job tab. Returns a dict with:
+    name, rows {row: [jobs]}, packs [(heading, [jobs])], cols {header: column},
+    head (row for the headers), last_col (the last one used, the shared notes left
+    out) and shared (the column of Packing Sheets' "Shared with" notes, or None)."""
+    every = [ws.Name for ws in book.Worksheets]
+    names = [sheet] if sheet else ([n for n in every if "job" in n.lower()] or every)
+    for name in names:
+        grid = sheet_rows(book.Worksheets(name))
+        # The "Shared with" notes' column: never read for job numbers, and moved to the
+        # right end when the status columns are added (fill)
+        shared = next((c for row in grid for c, v in enumerate(row, 1)
+                       if v is not None and SHARED.match(str(v).strip())), None)
+        rows, packs, cols, head, last_col, other = {}, [], {}, None, 0, []
+        series_list = False  # the row under a "Job Series" heading lists the series
+        top = None  # the "Job Series" heading, else the first pack heading: new headers go there
+        for r, row in enumerate(grid, 1):
+            cells = [(c, str(v).strip()) for c, v in enumerate(row, 1)
+                     if v is not None and str(v).strip() and c != shared]
+            last_col = max([last_col, *(c for c, _ in cells)])
+            found = [m.upper() for c, v in cells if c not in cols.values()
+                     for m in JOB.findall(v)]
+            first = cells[0][1] if cells else ""
+            # "Series J486544", "Job Series" and the series listed under it only label
+            # the job numbers: they're neither searched nor coloured
+            if series_list or SERIES_LABEL.match(first):
+                series_list = bool(JOB_SERIES.match(first))
+                if series_list and top is None:
+                    top = r
+                found = []
+            # Pack headings look like "DL ... | Pack 4", even if they mention a job.
+            elif re.search(r"\bpack\b", first, re.I) and not JOB.fullmatch(first):
+                packs.append((" ".join(first.split()), []))
+                if top is None:
+                    top = r
+                found = []
+            if not found:
+                other.append(r)
+                for h in HEADERS:
+                    for c, v in cells:
+                        if v.lower() == h.lower() and h not in cols:
+                            cols[h], head = c, r
+                continue
+            full = [j for j in found if "-" in j]
+            # A series number beside its own item is just a label, so skip it.
+            keep = [j for j in found if "-" in j
+                    or not any(f.startswith(j + "-") for f in full)]
+            rows[r] = list(dict.fromkeys(keep))
+            if packs:
+                packs[-1][1].extend(rows[r])
+        if rows:
+            if head is None and top is not None and top < min(rows):
+                head = top  # the top of the tab: beside "Job Series", or the first pack's heading
+            if head is None:  # just above the first job, else the nearest spare row
+                above = [r for r in other if r < min(rows)]
+                head = max(above) if above else min(other, default=max(rows) + 1)
+            return dict(name=name, rows=rows, packs=[p for p in packs if p[1]],
+                        cols=cols, head=head, last_col=last_col, shared=shared)
+    sys.exit(f"No job numbers found in: {', '.join(names)}. Try --sheet \"tab name\".")
+
+
+def read_grid(page):
+    for frame in page.frames:
+        try:
+            rows = frame.evaluate(READ_GRID)
+        except Error:  # page is mid-reload
+            continue
+        if rows is not None:
+            return rows
+    return None
+
+
+def on_board(page):
+    return (urlparse(page.url).path.lower() == urlparse(BOARD).path.lower()
+            and read_grid(page) is not None)
+
+
+def board_page(ctx):
+    """The tab showing the All Jobs board with its grid, if any (printIQ may open it in a new tab)."""
+    return next((pg for pg in ctx.pages if on_board(pg)), None)
+
+
+def signing_in(ctx):
+    """Whether a tab still shows a password box: the sign-in hasn't finished."""
+    for pg in ctx.pages:
+        for frame in pg.frames:
+            try:
+                if frame.evaluate("() => [...document.querySelectorAll('input[type=password]')]"
+                                  ".some(e => e.getClientRects().length > 0)"):
+                    return True
+            except Error:
+                continue
+    return False
+
+
+# What a tab shows, for the message when the board can't be seen: only whether the grid's
+# headings are there and whether the page has finished loading, never any job details.
+FACTS = r"""() => {
+  const text = e => (e.innerText || '').trim();
+  const shown = [...document.querySelectorAll('th,td,div,span,a')].filter(e => e.getClientRects().length);
+  return {status: shown.some(e => text(e) === 'Status'),
+          jobno: shown.some(e => /Job No/.test(text(e)) && text(e).length < 40),
+          ready: document.readyState};
+}"""
+
+
+def why_not_board(ctx, allowed, blocked, sockets, failed):
+    """Lines saying why the board wasn't found: where each tab is (site and path only), whether
+    the grid's headings were seen, live connections to sites not allowed, and what failed."""
+    lines = []
+    for pg in ctx.pages:
+        facts = []
+        for frame in pg.frames:
+            try:
+                facts.append(frame.evaluate(FACTS))
+            except Error:
+                continue
+        where = f"{urlparse(pg.url).hostname or ''}{urlparse(pg.url).path}" or pg.url[:40]
+        yes = lambda key: "found" if any(f[key] for f in facts) else "NOT found"  # noqa: E731
+        state = "finished loading" if any(f["ready"] == "complete" for f in facts) else "still loading"
+        lines.append(f"  Tab on {where}: 'Status' heading {yes('status')}, 'Job No' {yes('jobno')}, {state}")
+    for host in sorted(sockets):
+        lines.append(f"  Live connection (WebSocket) to {host}"
+                     + ("" if host in allowed else "  <- not allowed: try --allow " + host))
+    for host, why in sorted(failed.items()):
+        lines.append(f"  Couldn't load from {host}: {', '.join(sorted(why))}")
+    lines.append(f"  Sites blocked: {', '.join(sorted(blocked)) or 'none'}")
+    return "\n".join(lines)
+
+
+def ask(page, prompt):
+    """input() while the browser keeps working. Lock 2 answers the page's requests only while
+    Playwright gets to run: a plain input() froze every request until Enter was pressed, so a
+    sign-in (or the setup search) never finished. The typing waits in a thread of its own."""
+    answer = {}
+    reader = threading.Thread(target=lambda: answer.setdefault("text", input(prompt)), daemon=True)
+    reader.start()
+    while reader.is_alive():
+        try:
+            page.wait_for_timeout(200)
+        except Error:  # the tab was closed: nothing left to serve
+            time.sleep(0.2)
+    return answer.get("text", "")
+
+
+def wait_for_login(ctx, page, seconds):
+    """While the user logs in in Chrome: the board, in any tab, once it shows its grid. The browser
+    keeps working all the while (no input()). printIQ goes back to the board by itself after
+    sign-in (Login.aspx?ReturnUrl=...); if it lands elsewhere, one trip to the board's address,
+    and only once the password box has gone, so nothing typed is cleared."""
+    board_path = urlparse(BOARD).path.lower()
+    seen_form, since, tried = False, None, False
+    for i in range(int(seconds * 2)):
+        found = board_page(ctx)
+        if found:
+            return found
+        form = signing_in(ctx)
+        seen_form = seen_form or form
+        away = not any(urlparse(pg.url).path.lower() == board_path for pg in ctx.pages)
+        since = (since or i) if (seen_form and not form and away) else None
+        if since is not None and i - since >= 10 and not tried:  # 5 s signed in, not on the board
+            tried = True
+            try:
+                page.goto(BOARD, wait_until="domcontentloaded")
+            except Error:
+                pass  # printIQ took it somewhere itself: keep watching
+        page.wait_for_timeout(500)
+    return None
+
+
+def wait_for(page, check, seconds):
+    for _ in range(int(seconds * 2)):
+        result = check()
+        if result:
+            return result
+        page.wait_for_timeout(500)
+    return None
+
+
+def learn(page):
+    clicks = []
+    page.context.expose_binding("__note", lambda source, c: clicks.append(c))
+    page.context.add_init_script(f"({RECORD})()")
+    for frame in page.frames:
+        frame.evaluate(RECORD)
+    print("\nSETUP: in the browser window, do one normal search:")
+    print("  1. click the search box and type a job number, e.g. J486544")
+    print("  2. click 'Search all'")
+    print("  3. click the blue search button (click it, don't press Enter)")
+    print("Click nothing else. When the results show, come back here.")
+    ask(page, "Press Enter here when done... ")
+    page.wait_for_timeout(500)  # lets the recorded clicks arrive
+    box = next((i for i, c in enumerate(clicks) if c["box"]), None)
+    if box is None or box == len(clicks) - 1:
+        sys.exit("Didn't see a click in the search box then on a button. Run with --setup.")
+    steps = []
+    for c in clicks[box:]:
+        if c not in steps and not (steps and c["box"]):
+            steps.append(c)
+    print("\nEvery search will click exactly these, and nothing else:")
+    for c in steps:
+        print(f"   {'[search box]' if c['box'] else c['label'] or c['css']}")
+    if ask(page, "Is that right? (y/n) ").strip().lower() != "y":
+        sys.exit("Nothing saved. Run with --setup to try again.")
+    CONTROLS.write_text(json.dumps(steps, indent=1))
+    return steps
+
+
+def locate(page, css):
+    for frame in page.frames:
+        if frame.locator(css).count() == 1:
+            return frame.locator(css)
+    raise SystemExit(f"Can't find a control I learned ({css}). Run with --setup.")
+
+
+def search(page, term, steps):
+    locate(page, steps[0]["css"]).fill(term)
+    for step in steps[1:]:
+        locate(page, step["css"]).click()
+
+    def matches():
+        rows = read_grid(page) or {}
+        hits = {j: s for j, s in rows.items() if j == term or j.startswith(term + "-")}
+        # Only trust the grid once the previous search's rows have gone.
+        return hits if hits and len(hits) == len(rows) else None
+
+    if not wait_for(page, matches, 25):
+        return {}
+    page.wait_for_timeout(700)
+    return matches() or {}
+
+
+def next_page(page, term, current, before):
+    """Go to the next page of results. Returns its rows, or {} if there isn't one."""
+    for frame in page.frames:
+        try:
+            if not frame.evaluate(NEXT, current):
+                continue
+            frame.locator("[data-piq-next]").click(timeout=5000)
+        except Error:
+            continue
+
+        def changed():
+            rows = read_grid(page) or {}
+            return rows if (rows and set(rows) != set(before)
+                            and all(j.split("-")[0] == term for j in rows)) else None
+        if wait_for(page, changed, 12):
+            page.wait_for_timeout(500)
+            return changed() or {}
+        return {}
+    return {}
+
+
+def location(page, job):
+    """Hover over the job number (no click) and read Factory Location from the box."""
+    exact = re.compile(rf"^\s*{re.escape(job)}\s*$", re.I)
+    for _ in range(2):
+        for frame in page.frames:
+            link = frame.locator("tr, [role=row]").get_by_text(exact).first
+            try:
+                if link.count() == 0:
+                    continue
+                page.mouse.move(0, 0)
+                page.wait_for_timeout(150)
+                link.hover(timeout=5000)
+                for _ in range(20):
+                    page.wait_for_timeout(150)
+                    for f in page.frames:
+                        found = f.evaluate(LOCATION, job)
+                        if found:
+                            return found
+            except Error:
+                continue
+    return ""
+
+
+def look_up(page, base, steps, jobs, seen, places):
+    """Search one series and read every page needed. Returns pages read."""
+    listed = [j for j in jobs if j.startswith(base + "-")]
+    hits, pages = search(page, base, steps), 0
+    while hits:
+        pages += 1
+        seen.update(hits)
+        # Only hover over jobs in the sheet. A bare J486544 with no items listed
+        # stands for whatever printIQ has under it.
+        want = [j for j in hits if j in jobs or not listed]
+        for job in want:
+            places[job] = location(page, job)
+        if (all(j in seen for j in listed) if listed else base in seen) or pages >= 100:
+            break
+        hits = next_page(page, base, pages, hits)
+    return pages
+
+
+def items_of(job, jobs, seen):
+    """What a row stands for: the job itself, or a bare series number's items."""
+    if "-" in job or job in seen:
+        return [job]
+    return ([j for j in jobs if j.startswith(job + "-")]
+            or [j for j in seen if j.startswith(job + "-")] or [job])
+
+
+def is_ready(job, seen, places):
+    status = " ".join(seen.get(job, "").lower().split())
+    return status in READY_ANY or (
+        status in READY_LARGE_ONLY and places.get(job, "").lower() == LARGE)
+
+
+def pack_report(packs, jobs, seen, places, checked):
+    done, waiting = [], []
+    for name, members in packs:
+        items = list(dict.fromkeys(i for j in members for i in items_of(j, jobs, seen)))
+        good = [j for j in items if is_ready(j, seen, places)]
+        if len(good) == len(items):
+            done.append(f"  {name}  ({len(items)} jobs)")
+            continue
+        held = {}
+        for j in items:
+            if j in good:
+                continue
+            why = (seen.get(j) or "Not found") if j.split("-")[0] in checked else "Not checked"
+            if why.lower() in READY_LARGE_ONLY:
+                why += f", {places.get(j) or 'factory location not read'}"
+            held.setdefault(why, []).append(j)
+        waiting.append(f"  {name}  ({len(good)} of {len(items)} ready)")
+        waiting += [f"      {why}: {', '.join(js)}" for why, js in held.items()]
+    print("\n===== READY TO PACK =====", *(done or ["  none"]), sep="\n")
+    print("\n===== NOT READY =====", *(waiting or ["  none"]), sep="\n")
+
+
+def fill(book, tab, results):
+    """Write {row: (status, location, ready)} into the open workbook. Packing Sheets'
+    "Shared with" notes move to the right end, after the status columns, first: every
+    other cell of a row gets its green or red, the notes keep their own colour."""
+    ws = book.Worksheets(tab["name"])
+    cols, spare = dict(tab["cols"]), tab["last_col"] + 1  # last_col leaves the notes out
+    new = [h for h in HEADERS if h not in cols]
+    for h in new:
+        cols[h], spare = spare, spare + 1
+    last = max(tab["last_col"], *cols.values())
+    shared = tab.get("shared")
+    if shared and shared <= last:
+        # Moved whole (values, colours, borders, width): the cells left behind are empty
+        width = ws.Columns(shared).ColumnWidth
+        ws.Columns(shared).Cut(ws.Columns(last + 1))
+        ws.Columns(last + 1).ColumnWidth = width
+    for h in new:
+        ws.Cells(tab["head"], cols[h]).Value = h
+        ws.Columns(cols[h]).ColumnWidth = 24
+    now = (datetime.now() - datetime(1899, 12, 30)).total_seconds() / 86400
+    for r, (status, place, good) in results.items():
+        def write(r=r, status=status, place=place, good=good):
+            ws.Cells(r, cols["Status"]).Value = status
+            ws.Cells(r, cols["Factory Location"]).Value = place
+            stamp = ws.Cells(r, cols["Last Updated"])
+            stamp.NumberFormat = "dd/mm/yyyy hh:mm"
+            stamp.Value2 = now  # Excel's own date number
+            ws.Range(ws.Cells(r, 1), ws.Cells(r, last)).Interior.Color = (
+                GREEN if good else RED)
+        excel(write)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--sheet", help="tab name, if the job tab isn't picked up")
+    ap.add_argument("--setup", action="store_true", help="learn the search controls again")
+    ap.add_argument("--limit", type=int, help="trial run: only search the first N series")
+    ap.add_argument("--allow", action="append", default=[], metavar="HOST",
+                    help="also allow this site, e.g. a Microsoft sign-in page")
+    a = ap.parse_args()
+
+    book = pick_workbook()
+    name = book.Name
+    tab = excel(lambda: read_jobs(book, a.sheet))
+    if book.Worksheets(tab["name"]).ProtectContents:
+        sys.exit(f"The tab '{tab['name']}' is protected. Unprotect it in Excel first.")
+    jobs = list(dict.fromkeys(j for js in tab["rows"].values() for j in js))
+    bases = list(dict.fromkeys(j.split("-")[0] for j in jobs))[: a.limit]
+    print(f"Tab '{tab['name']}': {len(jobs)} job numbers, {len(tab['packs'])} packs, "
+          f"{len(bases)} series to search")
+    DATA.mkdir(parents=True, exist_ok=True)
+
+    allowed = {urlparse(BOARD).hostname, *a.allow}
+    blocked = set()
+
+    def refuse(host):
+        """A site not on the allowed list: said straight away, so a sign-in that hangs on it
+        names the site to allow."""
+        if host and host not in allowed and host not in blocked:
+            blocked.add(host)
+            print(f"\n  Blocked {host} (not on the allowed list). If the page stops loading, "
+                  f"run again with --allow {host}")
+
+    def gate(route):
+        host = urlparse(route.request.url).hostname
+        if host is None or host in allowed:  # None = data:/blob:, no network
+            route.continue_()
+        else:
+            refuse(host)
+            route.abort()
+
+    # Lock 1: the browser itself can't look up any other site's address.
+    rules = "MAP * ~NOTFOUND , " + " , ".join(f"EXCLUDE {h}" for h in sorted(allowed))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="chrome", headless=False,
+                                    args=[f"--host-resolver-rules={rules}"])
+        ctx = browser.new_context(
+            storage_state=str(SESSION) if SESSION.exists() else None,
+            accept_downloads=False, service_workers="block", no_viewport=True)
+        ctx.route("**/*", gate)  # Lock 2: refuse and list requests to other sites
+        # For the message if the board can't be seen: live connections (which the locks see
+        # only as names: Lock 2 doesn't catch them) and requests that failed for another reason
+        sockets, failed = set(), {}
+
+        def watch(pg):
+            pg.on("websocket", lambda ws: sockets.add(urlparse(ws.url).hostname))
+
+        def on_failed(request):
+            host = urlparse(request.url).hostname
+            why = (request.failure or "").strip()
+            if host and host not in blocked and "ERR_ABORTED" not in why:
+                failed.setdefault(host, set()).add(why or "failed")
+        ctx.on("page", watch)
+        ctx.on("requestfailed", on_failed)
+        # Every request, the ones a redirect leads to as well: Lock 2 sees only the first of a
+        # redirect chain, so a sign-in that hands over to another site is caught (by Lock 1) here
+        ctx.on("request", lambda request: refuse(urlparse(request.url).hostname))
+        page = ctx.new_page()
+        watch(page)
+        try:
+            page.goto(BOARD, wait_until="domcontentloaded")
+        except Error:
+            pass  # printIQ sent it on (to its sign-in page) before it finished: watched below
+
+        found = wait_for(page, lambda: board_page(ctx), 8)
+        if not found:
+            # No Enter to press: the script watches for the board, the browser working throughout
+            print("\nLog in to printIQ in the new Chrome window and choose Decline on cookies.")
+            print("The script carries on by itself once the All Jobs board shows (it waits up to "
+                  "5 minutes; Ctrl+C here stops it).")
+            found = wait_for_login(ctx, page, 300)
+            if not found:
+                print("Can't see the All Jobs board. What the browser shows (no job details):")
+                print(why_not_board(ctx, allowed, blocked, sockets, failed))
+                sys.exit("Send these lines to whoever looks after this script. If a site above says "
+                         "'not allowed', run again with --allow and that site.")
+        page = found  # the tab with the board (printIQ may have opened it in a new one)
+        ctx.storage_state(path=str(SESSION))
+
+        if a.setup or not CONTROLS.exists():
+            steps = learn(page)
+        else:
+            steps = json.loads(CONTROLS.read_text())
+
+        seen, places, checked = {}, {}, set()
+        try:
+            for i, base in enumerate(bases, 1):
+                print(f"[{i}/{len(bases)}] {base}", end=" ", flush=True)
+                pages = look_up(page, base, steps, jobs, seen, places)
+                if not on_board(page):
+                    print("Logged out or moved off the board, stopping early.")
+                    break
+                checked.add(base)
+                count = sum(j.split("-")[0] == base for j in seen)
+                print(f"{count} items, {pages} page(s)" if pages else "not found")
+                page.wait_for_timeout(1000)  # be gentle on the server
+            ctx.storage_state(path=str(SESSION))
+        finally:
+            if checked:
+                pack_report(tab["packs"], jobs, seen, places, checked)
+                if not tab["packs"]:
+                    print("  (No pack headings found in the tab, so no pack summary.)")
+                BACKUPS.mkdir(exist_ok=True)
+                excel(lambda: book.SaveCopyAs(str(BACKUPS / name)))
+                # Read again in case rows moved in Excel during the run.
+                tab = excel(lambda: read_jobs(book, tab["name"]))
+                jobs = list(dict.fromkeys(j for js in tab["rows"].values() for j in js))
+                results = {}
+                for r, js in tab["rows"].items():
+                    if any(j.split("-")[0] not in checked for j in js):
+                        continue  # not searched this time: leave the row alone
+                    items = [i for j in js for i in items_of(j, jobs, seen)]
+                    join = lambda vals: " / ".join(dict.fromkeys(v for v in vals if v))
+                    results[r] = (join(seen.get(i) or "NOT FOUND" for i in items),
+                                  join(places.get(i, "") for i in items),
+                                  all(is_ready(i, seen, places) for i in items))
+                excel(lambda: fill(book, tab, results))
+                excel(lambda: book.Save())
+        browser.close()
+
+    if not checked:
+        sys.exit("Nothing was read, so the workbook wasn't changed.")
+    blank = [j for j in jobs if j in seen and not places.get(j)]
+    if blank:
+        print(f"\nFactory location couldn't be read for: {', '.join(blank)}")
+    green = sum(r[2] for r in results.values())
+    print(f"\nSaved in {name}: {green} rows green, {len(results) - green} red, "
+          f"{len(tab['rows']) - len(results)} not searched")
+    print(f"Sites contacted: {', '.join(sorted(allowed))}")
+    print(f"Sites blocked:   {', '.join(sorted(blocked)) or 'none'}")
+
+
+if __name__ == "__main__":
+    main()

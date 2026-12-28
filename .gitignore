@@ -39,3 +39,8 @@ logs/
 # Rendered tutorial videos (large MP4s, made outside the code) and any video working folder
 Tutorial Videos/
 brag-output*/
+
+# printIQ status script: its login cookies and learned controls live in %LOCALAPPDATA%\printiq_status;
+# never commit a copy
+session.json
+controls.json
