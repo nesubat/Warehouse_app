@@ -217,10 +217,19 @@ def group_jobs_by_series(jobs):
     ]
 
 
+def series_list(master_job_data):
+    """Every series of the job's numbers, in the order first seen, for the top of the "Job numbers" tab:
+    "J476523", "J476523 & J476524", "J476523, J476524 & J476530"; "" when no pack has a job number."""
+    series = list(dict.fromkeys(split_job_number(j)[0] for group in master_job_data for j in group["jobs"]))
+    return series[0] if len(series) == 1 else f"{', '.join(series[:-1])} & {series[-1]}" if series else ""
+
+
 def write_job_numbers_sheet(wb, master_job_data):
-    """Adds a "Job numbers" tab to the Packing Sheet: one block per pack group
-    ("Tab | Pack X" header + its unique job numbers), separated by black divider rows.
-    Inside each block the job numbers are grouped under a "Series ..." sub-heading.
+    """Adds a "Job numbers" tab to the Packing Sheet: "Job Series" in row 1 and every series of the job
+    in row 2 (series_list), a black divider row, then one block per pack group ("Tab | Pack X" header +
+    its unique job numbers, grouped by series and sorted by number), separated by black divider rows.
+    The series are said once at the top rather than under every pack: the blocks stay short, and a
+    series that doesn't belong stands out.
 
     A job number that shows up in more than one pack group (in the same tab or in
     another tab) is highlighted red, with the other group(s) it is shared with
@@ -238,9 +247,25 @@ def write_job_numbers_sheet(wb, master_job_data):
 
     series_fill = (242, 242, 242)
 
-    out_row = 1
+    # Rows 1-2: "Job Series" and the series themselves (written last, once column A is sized: a long list
+    # spills across the empty cells beside it instead of widening every block). Row 3: a divider
+    series = series_list(master_job_data)
+    heading = job_sheet.range((1, 1))
+    heading.value = "Job Series"
+    heading.api.HorizontalAlignment = -4131  # xlLeft
+    series_cell = job_sheet.range((2, 1))
+    series_cell.color = series_fill
+    series_cell.api.HorizontalAlignment = -4131  # xlLeft
+    top = job_sheet.range((1, 1), (2, 1))
+    for border_id in [7, 8, 9, 10, 12]:
+        top.api.Borders(border_id).LineStyle = 1
+        top.api.Borders(border_id).Weight = 2
+    job_sheet.range("3:3").color = (0, 0, 0)
+    job_sheet.range("3:3").row_height = 7.5
+
+    out_row = 4
     any_shared = False
-    series_rows = []
+    series_rows = [2]
     for group in master_job_data:
         header_cell = job_sheet.range((out_row, 1))
         header_cell.value = group["header"]
@@ -252,14 +277,8 @@ def write_job_numbers_sheet(wb, master_job_data):
             job_sheet.range((row_idx, 1)).font.italic = True
             row_idx += 1
 
-        for series, series_jobs in group_jobs_by_series(group["jobs"]):
-            series_cell = job_sheet.range((row_idx, 1))
-            series_cell.value = f"Series {series}"
-            series_cell.color = series_fill
-            series_cell.api.HorizontalAlignment = -4131  # xlLeft
-            series_rows.append(row_idx)
-            row_idx += 1
-
+        # Grouped by series and sorted by number, as before; the series themselves are said once, in row 2
+        for _, series_jobs in group_jobs_by_series(group["jobs"]):
             for job in series_jobs:
                 job_cell = job_sheet.range((row_idx, 1))
                 job_cell.value = job
@@ -297,7 +316,7 @@ def write_job_numbers_sheet(wb, master_job_data):
         used_range.font.bold = True
         used_range.api.VerticalAlignment = -4108
 
-    # Series sub-headings sit a notch smaller and in italics so the job numbers stand out
+    # The series row sits a notch smaller and in italics so the job numbers stand out
     for r in series_rows:
         job_sheet.range((r, 1)).font.size = 13
         job_sheet.range((r, 1)).font.italic = True
@@ -305,6 +324,10 @@ def write_job_numbers_sheet(wb, master_job_data):
     job_sheet.range("A:A").api.EntireColumn.AutoFit()
     if any_shared:
         job_sheet.range("B:B").api.EntireColumn.AutoFit()
+    if series:
+        series_cell.value = series  # after the sizing: it spills across rather than widening column A
+    else:
+        series_cell.value = "No job number found"
 
 
 def pack_job_numbers(job_row_values, pack_ranges):
