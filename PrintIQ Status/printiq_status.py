@@ -485,11 +485,16 @@ def search(page, term, steps):
     box.click()
     box.fill("")
     box.press_sequentially(term, delay=40)
-    rest = steps[1:]
+    rest, again = steps[1:], bool(_searched)
     for i, step in enumerate(rest):
         name = step.get("label") or step["css"]
-        target = find(page, step["css"], 8)
+        last = i == len(rest) - 1
+        # After the first search printIQ leaves its search panel open (Search all still on, the Search
+        # button showing) and Advanced Search goes: what opened the panel isn't needed or shown again
+        target = find(page, step["css"], 8 if last or not again else 1.5)
         if target is None:
+            if again and not last:
+                continue
             sys.exit(f"\nCan't see '{name}' (click {i + 2} of the learned search) after typing {term}.\n"
                      "Run again with --setup and do the search once more, exactly as you would by hand.")
         kind = target.evaluate(KIND)
@@ -497,8 +502,7 @@ def search(page, term, steps):
             if not kind["on"]:
                 target.click()
             continue
-        last = i == len(rest) - 1
-        if not last and _searched and find(page, rest[i + 1]["css"]):
+        if not last and again and find(page, rest[i + 1]["css"]):
             continue  # it opens the next control, which is showing already: a click could close it
         target.click()
     _searched.append(term)
@@ -512,7 +516,65 @@ def search(page, term, steps):
     if not wait_for(page, matches, 25):
         return {}
     page.wait_for_timeout(700)
+    state = rows_250(page)  # every result on one page, where it can be set (the grid reloads)
+    if state == "set":
+        page.wait_for_timeout(1500)
+        wait_for(page, matches, 25)
+    elif state != "already" and "rows" not in _told:
+        _told.add("rows")
+        print("\n      Couldn't set 'Rows per page' to 250 here: keep it on 250 in printIQ (the run says if a "
+              "series has more jobs than it read).")
     return matches() or {}
+
+
+# The grid's "Rows per page" list: tagged and its 250 option's value returned, or what stops it
+ROWS_PER_PAGE = r"""() => {
+  const shown = e => e.getClientRects().length > 0;
+  for (const s of document.querySelectorAll('select')) {
+    const near = (s.closest('div,td,tr,span') || s.parentElement || s).innerText || '';
+    if (!shown(s) || !/rows\s*per\s*page/i.test(near)) continue;
+    const opt = [...s.options].find(o => o.text.trim() === '250' || o.value.trim() === '250');
+    if (!opt) return 'no 250';
+    if (s.value === opt.value) return 'already';
+    s.setAttribute('data-piq-rows', '1');
+    return 'value:' + opt.value;
+  }
+  return 'none';
+}"""
+# "Showing 1 to 20 of 20": how many jobs printIQ found for the search, or null
+FOOTER = r"""() => {
+  const m = (document.body ? document.body.innerText : '').match(/Showing\s+\d+\s+to\s+\d+\s+of\s+(\d+)/i);
+  return m ? Number(m[1]) : null;
+}"""
+_told = set()  # notes said once a run
+
+
+def rows_250(page):
+    """Puts the grid's "Rows per page" on 250, so a series' jobs are on one page. Returns 'set',
+    'already', or why it couldn't ('none': no such list here, 'no 250')."""
+    found = "none"
+    for frame in page.frames:
+        try:
+            got = frame.evaluate(ROWS_PER_PAGE)
+        except Error:
+            continue
+        if got.startswith("value:"):
+            frame.locator("select[data-piq-rows]").select_option(got[len("value:"):])
+            return "set"
+        if got != "none":
+            return got
+    return found
+
+
+def footer_total(page):
+    for frame in page.frames:
+        try:
+            total = frame.evaluate(FOOTER)
+        except Error:
+            continue
+        if total is not None:
+            return total
+    return None
 
 
 def next_page(page, term, current, before):
@@ -574,6 +636,11 @@ def look_up(page, base, steps, jobs, seen, places):
         if (all(j in seen for j in listed) if listed else base in seen) or pages >= 100:
             break
         hits = next_page(page, base, pages, hits)
+    # printIQ's own count ("Showing 1 to 250 of 300"): more than were read means a page was missed
+    total, got = footer_total(page), sum(j.split("-")[0] == base for j in seen)
+    if pages and total and total > got:
+        print(f"\n      printIQ says {total} jobs for {base}, but {got} were read: set 'Rows per page' to "
+              f"250 in printIQ and run again")
     return pages
 
 

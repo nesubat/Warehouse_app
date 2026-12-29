@@ -134,6 +134,15 @@ Local files in `%LOCALAPPDATA%\printiq_status`:
   label and its box as two clicks), and on a later search leaves an already open panel alone.
 - If printIQ lists a series as one job rather than its items (-01 ...), the run says so.
 
+## Seen on the real board (30 Dec 2026)
+
+- A search lists each item (J488298-01 ... -20) as its own row with its own Status: the design holds.
+- After the first search printIQ leaves its search panel open (Search all still on, the blue Search
+  button showing) and Advanced Search goes: later searches type the series and click Search,
+  skipping what isn't showing. The refresh button beside the box also searches, if ever needed.
+- "Rows per page" is put on 250 after each search where it's a plain list; the footer's
+  "Showing 1 to N of M" is checked, and a series with more jobs than were read is reported.
+
 ## Known risks, in order
 
 1. **Next page** (`NEXT`, `next_page`): built by guessing common page buttons. If it
