@@ -30,14 +30,22 @@ layout. The .xlsx it makes isn't committed.
 
 ## Setup and running (Windows)
 
+On a new PC (needs Excel, Google Chrome and Python 3 from python.org, "Add to PATH" ticked):
+
 ```
-pip install playwright pywin32
-python printiq_status.py --limit 3    # trial: first 3 series only
-python printiq_status.py              # full run
+cd "C:\path\to\PrintIQ Status"
+py -m venv venv
+venv\Scripts\python -m pip install playwright pywin32 openpyxl
+venv\Scripts\python printiq_status.py --limit 2 --allow dashinggroup.blob.core.windows.net --allow printiq.blob.core.windows.net
 ```
 
+Playwright uses the PC's own Chrome, so no `playwright install` is needed. openpyxl is only for
+`make_dummy_sheet.py`. Each PC logs in to printIQ once and does the one setup search once; its
+login cookie and learned controls stay in that PC's `%LOCALAPPDATA%\printiq_status`. Never copy
+`session.json` between PCs (it works like a password). Leave out `--limit` for a full run.
+
 Other options: `--setup` (relearn the search controls), `--sheet "tab name"`,
-`--allow HOST` (permit a sign-in site that is being blocked).
+`--allow HOST` (permit a site that is being blocked).
 
 ## Decisions made by the user
 
@@ -133,6 +141,13 @@ Local files in `%LOCALAPPDATA%\printiq_status`:
   key by key, waits for each control to show, only ever switches a tick box on (setup notes the
   label and its box as two clicks), and on a later search leaves an already open panel alone.
 - If printIQ lists a series as one job rather than its items (-01 ...), the run says so.
+
+## 31 Dec 2026
+
+- A job whose Factory Location is already in the sheet (an earlier run wrote it) isn't hovered
+  over again: only jobs without one are. A second run on a sheet is mostly searches.
+- A cell left in edit mode or selected while Excel is busy made the first Excel call fail with
+  `<unknown>.Name`: that's now waited on like any other busy Excel ("Excel is busy ...").
 
 ## Seen on the real board (30 Dec 2026)
 

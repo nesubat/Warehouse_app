@@ -150,18 +150,26 @@ RECORD = r"""() => {
 
 
 def excel(action):
-    """Do something in Excel, waiting if it's busy (e.g. you're typing in a cell)."""
-    told = False
+    """Do something in Excel, waiting if it's busy (e.g. you're typing in a cell).
+    A busy Excel can also answer a name lookup with nothing, which pywin32 reports as
+    AttributeError('<unknown>.Name'): waited on too, for up to two minutes."""
+    told, since = False, time.time()
     while True:
         try:
             return action()
         except pywintypes.com_error as e:
             if e.hresult not in (-2147418111, -2147417846, -2146777998):
                 raise
-            if not told:
-                print("Excel is busy. Finish typing in the cell or close any open box...")
-                told = True
-            time.sleep(1)
+        except AttributeError as e:
+            if not str(e).startswith("<unknown>."):
+                raise
+            if time.time() - since > 120:
+                sys.exit("Excel didn't answer for two minutes. Close any open box in Excel, press Enter or "
+                         "Esc if a cell is being edited, then run again.")
+        if not told:
+            print("Excel is busy. Finish typing in the cell or close any open box...")
+            told = True
+        time.sleep(1)
 
 
 def pick_workbook():
@@ -255,8 +263,16 @@ def read_jobs(book, sheet):
             if head is None:  # just above the first job, else the nearest spare row
                 above = [r for r in other if r < min(rows)]
                 head = max(above) if above else min(other, default=max(rows) + 1)
+            # Factory Locations an earlier run wrote (a job has one, and it doesn't change): those jobs
+            # aren't hovered again. Only a row of one job, so a joined "Large / Small" is never split
+            known, loc = {}, cols.get("Factory Location")
+            for r, js in rows.items():
+                value = grid[r - 1][loc - 1] if loc and len(grid[r - 1]) >= loc else None
+                text = " ".join(str(value).split()) if value is not None else ""
+                if len(js) == 1 and "-" in js[0] and text and " / " not in text:
+                    known[js[0]] = text
             return dict(name=name, rows=rows, packs=[p for p in packs if p[1]],
-                        cols=cols, head=head, last_col=last_col, shared=shared)
+                        cols=cols, head=head, last_col=last_col, shared=shared, known=known)
     sys.exit(f"No job numbers found in: {', '.join(names)}. Try --sheet \"tab name\".")
 
 
@@ -632,7 +648,8 @@ def look_up(page, base, steps, jobs, seen, places):
         # stands for whatever printIQ has under it.
         want = [j for j in hits if j in jobs or not listed]
         for job in want:
-            places[job] = location(page, job)
+            if not places.get(job):  # already in the sheet from an earlier run: no hover needed
+                places[job] = location(page, job)
         if (all(j in seen for j in listed) if listed else base in seen) or pages >= 100:
             break
         hits = next_page(page, base, pages, hits)
@@ -804,7 +821,10 @@ def main():
         else:
             steps = json.loads(CONTROLS.read_text())
 
-        seen, places, checked = {}, {}, set()
+        # Factory Locations already in the sheet: only the jobs without one are hovered over
+        seen, places, checked = {}, dict(tab["known"]), set()
+        if tab["known"]:
+            print(f"{len(tab['known'])} job numbers already have their Factory Location: not hovered again")
         try:
             for i, base in enumerate(bases, 1):
                 print(f"[{i}/{len(bases)}] {base}", end=" ", flush=True)
