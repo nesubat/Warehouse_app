@@ -19,8 +19,8 @@ There is no API access, and no export button was found on the board.
 
 ## Where it lives
 
-`PrintIQ Status/` in the Warehouse_app repo, branch `piq` (not on main yet). The folder's own
-`venv` (Python with Playwright and pywin32) isn't committed. The Packing Sheet's Job numbers tab
+`PrintIQ Status/` in the Warehouse_app repo, branch `piq` (not on main yet). Run it with the app's
+venv (Playwright and pywin32 installed there; not in requirements.txt yet). The Packing Sheet's Job numbers tab
 now has "Job Series" in row 1 and the series in row 2 (main, 28 Dec); the script reads both that
 and the older layout ("Series ..." under each pack).
 
@@ -115,6 +115,19 @@ Local files in `%LOCALAPPDATA%\printiq_status`:
   `printiq.blob.core.windows.net` (pass both with `--allow` until they're built in).
 - Sites reached only through a redirect or a WebSocket bypass the request lock: every request
   is now watched, and a blocked site is named in the terminal straight away.
+
+## Fixed on 29 Dec 2026 (first look at the real board)
+
+- The board's job-number column isn't headed "Job No" (the real board showed the Status heading
+  but no "Job No"). The grid is now read by position: the "Status" heading whose column lines up
+  under the job numbers in the rows; no other heading's name is needed.
+- If the board still can't be read, the script prints the grid's column headings (names only,
+  no job details) and how many job numbers it saw in rows.
+- The login cookie is kept as soon as the user is signed in, not only once the board is read.
+- If printIQ says the login didn't work (or the account is locked), the script stops at once:
+  one mistyped password is one attempt, never several. Too many attempts lock the account
+  (it happened on 28 Dec; an admin had to reset the password).
+- Run with the app's own venv (it now has Playwright); the folder's venv is gone.
 
 ## Known risks, in order
 

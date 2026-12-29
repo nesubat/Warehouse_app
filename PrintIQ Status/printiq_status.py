@@ -53,31 +53,36 @@ SESSION = DATA / "session.json"    # login cookies: treat like a password
 CONTROLS = DATA / "controls.json"  # which box/buttons to use
 BACKUPS = DATA / "backups"
 
-# Finds each job number, then the cell in its row that sits under "Status".
+# Finds each job number in the grid's rows, then the cell in its row that sits under "Status".
+# The Status heading is told from any other "Status" on the page (a filter, a group) by where it
+# sits: above the job rows, with their cells lined up under it; a real column heading (th,
+# columnheader) wins a tie. The job number column's own heading isn't needed: its name varies.
 READ_GRID = r"""() => {
   const text = e => (e.innerText || '').trim();
   const shown = e => e.getClientRects().length > 0;
-  const all = [...document.querySelectorAll('th,td,div,span,a')].filter(shown);
-  const head = all.filter(e => text(e) === 'Status').find(e => {
-    for (let p = e, i = 0; p && i < 8; p = p.parentElement, i++)
-      if (/Job No/.test(text(p))) return true;
-    return false;
-  });
-  if (!head) return null;
-  const cell = head.closest('th,td,[role=columnheader]') || head;
-  const h = cell.getBoundingClientRect(), mid = h.left + h.width / 2;
+  const rowOf = e => e.closest('tr,[role=row]');
+  const cellsOf = row => row.matches('tr') ? [...row.cells] : [...row.querySelectorAll('[role=gridcell]')];
+  const jobs = [...document.querySelectorAll('td,[role=gridcell],a,span,div')]
+    .filter(e => shown(e) && /^J\d{5,7}(-\d{1,3})?$/i.test(text(e)) && rowOf(e));
+  const under = (head, row) => {
+    const h = (head.closest('th,td,[role=columnheader]') || head).getBoundingClientRect();
+    const mid = h.left + h.width / 2;
+    return cellsOf(row).find(c => { const r = c.getBoundingClientRect(); return r.left <= mid && r.right >= mid; });
+  };
+  const below = (head, row) => !row.contains(head)
+    && row.getBoundingClientRect().top >= head.getBoundingClientRect().bottom - 1;
+  let best = null, score = 0;
+  for (const head of [...document.querySelectorAll('th,[role=columnheader],td,div,span,a')]) {
+    if (!shown(head) || text(head) !== 'Status') continue;
+    const hits = jobs.filter(e => { const r = rowOf(e), c = below(head, r) && under(head, r); return c && text(c); }).length;
+    const s = hits * 2 + (head.closest('th,[role=columnheader],thead') ? 1 : 0);
+    if (s > score) { best = head; score = s; }
+  }
+  if (!best) return null;
   const out = {};
-  for (const e of all) {
-    if (!/^J\d+(-\d+)?$/i.test(text(e))) continue;
-    const row = e.closest('tr,[role=row]');
-    if (!row) continue;
-    const cells = row.matches('tr') ? [...row.cells]
-                                   : [...row.querySelectorAll('[role=gridcell]')];
-    const hit = cells.find(c => {
-      const r = c.getBoundingClientRect();
-      return r.left <= mid && r.right >= mid;
-    });
-    if (hit) out[text(e).toUpperCase()] = text(hit);
+  for (const e of jobs) {
+    const row = rowOf(e), c = below(best, row) && under(best, row);
+    if (c) out[text(e).toUpperCase()] = text(c);
   }
   return out;
 }"""
@@ -293,9 +298,14 @@ def signing_in(ctx):
 # headings are there and whether the page has finished loading, never any job details.
 FACTS = r"""() => {
   const text = e => (e.innerText || '').trim();
-  const shown = [...document.querySelectorAll('th,td,div,span,a')].filter(e => e.getClientRects().length);
-  return {status: shown.some(e => text(e) === 'Status'),
-          jobno: shown.some(e => /Job No/.test(text(e)) && text(e).length < 40),
+  const shown = e => e.getClientRects().length > 0;
+  const all = [...document.querySelectorAll('th,td,div,span,a')].filter(shown);
+  const headings = [...document.querySelectorAll('th,[role=columnheader]')].filter(shown)
+    .map(e => text(e).replace(/\s+/g, ' ').slice(0, 25)).filter(Boolean);
+  return {status: all.some(e => text(e) === 'Status'),
+          jobs: new Set(all.filter(e => /^J\d{5,7}(-\d{1,3})?$/i.test(text(e)) && e.closest('tr,[role=row]'))
+                    .map(text)).size,
+          headings: [...new Set(headings)].slice(0, 15),
           ready: document.readyState};
 }"""
 
@@ -312,9 +322,13 @@ def why_not_board(ctx, allowed, blocked, sockets, failed):
             except Error:
                 continue
         where = f"{urlparse(pg.url).hostname or ''}{urlparse(pg.url).path}" or pg.url[:40]
-        yes = lambda key: "found" if any(f[key] for f in facts) else "NOT found"  # noqa: E731
+        status = "found" if any(f["status"] for f in facts) else "NOT found"
         state = "finished loading" if any(f["ready"] == "complete" for f in facts) else "still loading"
-        lines.append(f"  Tab on {where}: 'Status' heading {yes('status')}, 'Job No' {yes('jobno')}, {state}")
+        jobs = sum(f["jobs"] for f in facts)
+        lines.append(f"  Tab on {where}: 'Status' heading {status}, {jobs} job numbers in rows, {state}")
+        headings = list(dict.fromkeys(h for f in facts for h in f["headings"]))
+        if headings:  # the grid's column names only: no job details
+            lines.append(f"    Column headings: {' | '.join(headings)}")
     for host in sorted(sockets):
         lines.append(f"  Live connection (WebSocket) to {host}"
                      + ("" if host in allowed else "  <- not allowed: try --allow " + host))
@@ -339,21 +353,54 @@ def ask(page, prompt):
     return answer.get("text", "")
 
 
+# printIQ's answer to a password it didn't take, or to a locked account
+LOGIN_REFUSED = re.compile(r"login attempt was not successful|account\s+(?:has\s+been\s+|is\s+)?"
+                           r"(?:temporarily\s+)?locked|locked\s+out", re.I)
+
+
+def login_refused(ctx):
+    """Whether a sign-in page says the login didn't work (only on a page with "login" in its address
+    or a password box showing, so a job called "Locked" on the board never counts)."""
+    for pg in ctx.pages:
+        for frame in pg.frames:
+            try:
+                if "login" not in urlparse(frame.url).path.lower() and not frame.evaluate(
+                        "() => [...document.querySelectorAll('input[type=password]')].some(e => e.getClientRects().length)"):
+                    continue
+                if LOGIN_REFUSED.search(frame.evaluate("() => document.body ? document.body.innerText : ''")):
+                    return True
+            except Error:
+                continue
+    return False
+
+
 def wait_for_login(ctx, page, seconds):
     """While the user logs in in Chrome: the board, in any tab, once it shows its grid. The browser
     keeps working all the while (no input()). printIQ goes back to the board by itself after
     sign-in (Login.aspx?ReturnUrl=...); if it lands elsewhere, one trip to the board's address,
-    and only once the password box has gone, so nothing typed is cleared."""
+    and only once the password box has gone, so nothing typed is cleared.
+    Once signed in the login is kept straight away (SESSION), so a later run needn't ask for it even if
+    this one stops before the board. If printIQ says the login didn't work, the script stops there:
+    a mistyped password costs one attempt, never several (too many lock the account)."""
     board_path = urlparse(BOARD).path.lower()
-    seen_form, since, tried = False, None, False
+    seen_form, since, tried, kept = False, None, False, False
     for i in range(int(seconds * 2)):
         found = board_page(ctx)
         if found:
             return found
+        if login_refused(ctx):
+            sys.exit("\nprintIQ says the login didn't work. The script has stopped, so no more attempts are made.\n"
+                     "Don't try again here: log in once in a normal Chrome window to check the password\n"
+                     "(too many failed attempts lock the account), then run the script again.")
         form = signing_in(ctx)
         seen_form = seen_form or form
+        if seen_form and not form and not kept and any(
+                urlparse(pg.url).hostname == urlparse(BOARD).hostname and "login" not in urlparse(pg.url).path.lower()
+                for pg in ctx.pages):
+            kept = True  # signed in: keep the login cookie now (never the password)
+            ctx.storage_state(path=str(SESSION))
         away = not any(urlparse(pg.url).path.lower() == board_path for pg in ctx.pages)
-        since = (since or i) if (seen_form and not form and away) else None
+        since = (since if since is not None else i) if (seen_form and not form and away) else None
         if since is not None and i - since >= 10 and not tried:  # 5 s signed in, not on the board
             tried = True
             try:
