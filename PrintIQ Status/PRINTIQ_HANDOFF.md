@@ -128,6 +128,11 @@ Local files in `%LOCALAPPDATA%\printiq_status`:
   one mistyped password is one attempt, never several. Too many attempts lock the account
   (it happened on 28 Dec; an admin had to reset the password).
 - Run with the app's own venv (it now has Playwright); the folder's venv is gone.
+- The learned search (box, Advanced Search, Search all + its tick box, Search) failed on replay:
+  Advanced Search shows only once the page sees typing. The replay now clicks the box and types
+  key by key, waits for each control to show, only ever switches a tick box on (setup notes the
+  label and its box as two clicks), and on a later search leaves an already open panel alone.
+- If printIQ lists a series as one job rather than its items (-01 ...), the run says so.
 
 ## Known risks, in order
 

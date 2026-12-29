@@ -449,17 +449,59 @@ def learn(page):
     return steps
 
 
-def locate(page, css):
-    for frame in page.frames:
-        if frame.locator(css).count() == 1:
-            return frame.locator(css)
-    raise SystemExit(f"Can't find a control I learned ({css}). Run with --setup.")
+def find(page, css, seconds=0.0):
+    """A control learned at setup, in whichever frame has it once and shows it; waits up to seconds
+    for it to show. None when it doesn't."""
+    for _ in range(max(1, int(seconds * 5))):
+        for frame in page.frames:
+            try:
+                loc = frame.locator(css)
+                if loc.count() == 1 and loc.is_visible():
+                    return loc
+            except Error:
+                continue
+        if seconds:
+            page.wait_for_timeout(200)
+    return None
+
+
+# What a learned click is: a tick box or option (or the label of one), and whether it's on
+KIND = r"""e => {
+  const c = e.matches('input') ? e : e.control;
+  return {toggle: !!(c && /^(checkbox|radio)$/i.test(c.type)), on: !!(c && c.checked)};
+}"""
+_searched = []  # searches done this run: the second on, a panel left open needn't be opened again
 
 
 def search(page, term, steps):
-    locate(page, steps[0]["css"]).fill(term)
-    for step in steps[1:]:
-        locate(page, step["css"]).click()
+    """Repeats the search learned at setup, as a person would: clicks the search box and types the
+    series key by key (the page may show its buttons only once it sees typing), then each control
+    in turn, waiting for it to show. A tick box or option ("Search all") is only ever switched on,
+    never off: setup notes a label and its box as two clicks. On a later search, a button that
+    opens what the next control sits in (Advanced Search) is left alone when that's already open."""
+    box = find(page, steps[0]["css"], 10)
+    if box is None:
+        sys.exit("\nCan't see the search box learned at setup. Run again with --setup.")
+    box.click()
+    box.fill("")
+    box.press_sequentially(term, delay=40)
+    rest = steps[1:]
+    for i, step in enumerate(rest):
+        name = step.get("label") or step["css"]
+        target = find(page, step["css"], 8)
+        if target is None:
+            sys.exit(f"\nCan't see '{name}' (click {i + 2} of the learned search) after typing {term}.\n"
+                     "Run again with --setup and do the search once more, exactly as you would by hand.")
+        kind = target.evaluate(KIND)
+        if kind["toggle"]:
+            if not kind["on"]:
+                target.click()
+            continue
+        last = i == len(rest) - 1
+        if not last and _searched and find(page, rest[i + 1]["css"]):
+            continue  # it opens the next control, which is showing already: a click could close it
+        target.click()
+    _searched.append(term)
 
     def matches():
         rows = read_grid(page) or {}
@@ -706,6 +748,11 @@ def main():
                 checked.add(base)
                 count = sum(j.split("-")[0] == base for j in seen)
                 print(f"{count} items, {pages} page(s)" if pages else "not found")
+                if base in seen and not any(j.startswith(base + "-") for j in seen) \
+                        and any(j.startswith(base + "-") for j in jobs):
+                    # The sheet lists its items (-01 ...), printIQ only the job itself: worth knowing
+                    print(f"      printIQ listed {base} as one job, not its items (-01 ...): "
+                          "tell whoever looks after this script")
                 page.wait_for_timeout(1000)  # be gentle on the server
             ctx.storage_state(path=str(SESSION))
         finally:
