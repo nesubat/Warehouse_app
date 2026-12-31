@@ -36,7 +36,7 @@ On a new PC (needs Excel, Google Chrome and Python 3 from python.org, "Add to PA
 cd "C:\path\to\PrintIQ Status"
 py -m venv venv
 venv\Scripts\python -m pip install playwright pywin32 openpyxl
-venv\Scripts\python printiq_status.py --limit 2 --allow dashinggroup.blob.core.windows.net --allow printiq.blob.core.windows.net
+venv\Scripts\python printiq_status.py --limit 2
 ```
 
 Playwright uses the PC's own Chrome, so no `playwright install` is needed. openpyxl is only for
@@ -45,7 +45,8 @@ login cookie and learned controls stay in that PC's `%LOCALAPPDATA%\printiq_stat
 `session.json` between PCs (it works like a password). Leave out `--limit` for a full run.
 
 Other options: `--setup` (relearn the search controls), `--sheet "tab name"`,
-`--allow HOST` (permit a site that is being blocked).
+`--allow HOST` (permit one more site that is being blocked). printIQ's own two file stores are always
+allowed (`PRINTIQ_FILES`).
 
 ## Decisions made by the user
 
@@ -56,7 +57,9 @@ Other options: `--setup` (relearn the search controls), `--sheet "tab name"`,
 - Plain Playwright, not Playwright MCP. No printIQ data may go to an AI or third party.
 - Search only the series part of a job number (`J486544`), then match the items.
 - Copy the printIQ status text exactly as shown.
-- Columns, created if missing: `Status`, `Factory Location`, `Last Updated`.
+- Columns, created if missing: `Status`, `Factory Location`, `Description`, `Last Updated`, in that
+  order. Description is the "Job title" in printIQ's hover box. All 16 pt and sized to fit; Status and
+  Factory Location bold, the other two not (31 Dec 2026).
 - Pack results are printed in the terminal.
 - Row colours go on every cell of a job's row except the "Shared with" note column.
 - Packing Sheets' "⚠ Shared with: Tab | Pack 2" notes move to the right end, after the status
@@ -98,9 +101,9 @@ A job has only one factory location. A pack is ready only when all its jobs are.
 
 ## How the script works
 
-1. `pick_workbook` / `read_jobs`: read the open workbook through Excel (pywin32).
+1. `open_workbooks` / `pick_workbook` / `read_jobs`: read the open workbook through Excel (pywin32).
 2. `learn`: on first run, records the user's one manual search. `search` replays it.
-3. `look_up`: searches a series, reads the grid, hovers for location, and pages on.
+3. `look_up`: searches a series, reads the grid, hovers for location and title, and pages on.
 4. `pack_report`: prints the pack results.
 5. `fill`: backs up, re-reads the tab, writes values and colours, then saves.
 
@@ -120,7 +123,7 @@ Local files in `%LOCALAPPDATA%\printiq_status`:
   Never call `input()` while the browser is open: `ask()` reads the keyboard in a thread while
   the browser keeps working, and the login step waits for the board by itself (no Enter).
 - printIQ loads part of its pages from `dashinggroup.blob.core.windows.net` and
-  `printiq.blob.core.windows.net` (pass both with `--allow` until they're built in).
+  `printiq.blob.core.windows.net` (built in since 31 Dec).
 - Sites reached only through a redirect or a WebSocket bypass the request lock: every request
   is now watched, and a blocked site is named in the terminal straight away.
 
@@ -144,8 +147,18 @@ Local files in `%LOCALAPPDATA%\printiq_status`:
 
 ## 31 Dec 2026
 
-- A job whose Factory Location is already in the sheet (an earlier run wrote it) isn't hovered
-  over again: only jobs without one are. A second run on a sheet is mostly searches.
+- A job whose Factory Location and Description are already in the sheet (an earlier run wrote them)
+  isn't hovered over again: only jobs missing one are. A second run on a sheet is mostly searches. A
+  sheet from before Description has every job hovered once more. To read a title again, clear its cell.
+- "No open workbook found" with a workbook open: the script asked Windows for "the active Excel", which
+  names only one, and that was a hidden, empty Excel (started without `/automation`, so not by the
+  Warehouse app; most likely File Explorer's or Outlook's preview). `open_workbooks` now goes through
+  every Excel window on screen, leaves hidden ones out, and names files that are in Protected View.
+- `fill` was done again from the top when Excel was busy partway, which could move the "Shared with"
+  notes twice. Each change now waits by itself.
+- `excel_window` must let go of Excel (Release), or a closed Excel stays on, hidden.
+- Checked with real Excel on made-up sheets (new, and from an earlier version) and a mock hover box.
+  Not yet seen on the real board: the Job title text itself.
 - A cell left in edit mode or selected while Excel is busy made the first Excel call fail with
   `<unknown>.Name`: that's now waited on like any other busy Excel ("Excel is busy ...").
 
@@ -163,7 +176,7 @@ Local files in `%LOCALAPPDATA%\printiq_status`:
 1. **Next page** (`NEXT`, `next_page`): built by guessing common page buttons. If it
    fails, page 2 jobs show `NOT FOUND`, and a bare `Jxxxxxx` row could wrongly turn
    green because later items were never read.
-2. **Excel calls**: never run against real Excel.
+2. **Description**: read from the hover box's "Job title:" line; only the first line of a long title.
 3. **Sign-in**: if printIQ login uses another site, it needs `--allow HOST`.
 4. **Grid reading** (`READ_GRID`): relies on Status lining up under its heading.
 

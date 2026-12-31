@@ -10,8 +10,9 @@ First run: log in there, then do ONE search by hand so the script learns which
 search box and button to use. Later runs repeat that search by themselves.
 
 Searches only the series number (J486544), then matches each item (-01, -001).
-Fills Status, Factory Location and Last Updated (added if missing), colours rows
-green if ready to pack and red if not, saves, and prints which packs are ready.
+Fills Status, Factory Location, Description (the job's title in printIQ) and Last
+Updated (added if missing, 16 pt, columns sized to fit), colours rows green if ready
+to pack and red if not, saves, and prints which packs are ready.
 "Series J486544" sub-headings, a "Job Series" heading and the series list under it
 are labels: never searched or coloured. Packing Sheets' "Shared with" notes move to
 the right end, after the status columns, and keep their own colour.
@@ -19,21 +20,30 @@ A copy of the workbook from just before the changes is kept in
 %LOCALAPPDATA%\\printiq_status\\backups.
 """
 import argparse
+import ctypes
 import json
 import os
 import re
 import sys
 import threading
 import time
+from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
+import pythoncom
 import pywintypes
 import win32com.client
+import win32gui
+import win32process
 from playwright.sync_api import Error, sync_playwright
 
 BOARD = "https://dashinggroup.printiq.com/Boards/AllJobsBoard.aspx"
+# printIQ keeps part of its pages in these two stores: always allowed, with printIQ itself. Any other
+# site stays blocked unless --allow names it. Whole names only, never all of blob.core.windows.net
+# (anyone can rent a store there)
+PRINTIQ_FILES = ("dashinggroup.blob.core.windows.net", "printiq.blob.core.windows.net")
 JOB = re.compile(r"\bJ\d{5,7}(?:-\d{1,3})?\b", re.I)
 
 # ---- Packing rules: edit here if printIQ's wording changes ----
@@ -41,7 +51,9 @@ READY_ANY = ("finished production",)         # ready at every factory location
 READY_LARGE_ONLY = ("packaging ready",)      # ready only if made in Large Format
 LARGE = "large format"
 GREEN, RED = 0xCEEFC6, 0xCEC7FF              # Excel wants blue-green-red order
-HEADERS = ("Status", "Factory Location", "Last Updated")
+HEADERS = ("Status", "Factory Location", "Description", "Last Updated")  # left to right
+FONT_SIZE = 16                               # as the rest of the Job numbers tab
+BOLD = ("Status", "Factory Location")        # the other two columns stay normal
 # Packing Sheets' note beside a job number used in more than one pack: "⚠ Shared with: Tab | Pack 2"
 SHARED = re.compile(r"^\W*shared with\b", re.I)
 # Rows that only label series: "Series J486544" (under each pack) and "Job Series" (top of the tab)
@@ -87,8 +99,13 @@ READ_GRID = r"""() => {
   return out;
 }"""
 
-# Reads Factory Location from the box shown for this job (and only this job).
-LOCATION = r"""job => {
+# Reads Factory Location and Job title from the box shown for this job (and only this job).
+BOX = r"""job => {
+  const line = (t, name) => {
+    const m = t.match(new RegExp(name + ':[^\\S\\n]*\\n?[^\\S\\n]*([^\\n]+)', 'i'));
+    // Nothing filled in: the match is the box's next line, not this one's value
+    return !m || /^(Job No|Job title|Type|Job value|Factory Location):/i.test(m[1]) ? '' : m[1].trim();
+  };
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (w.nextNode()) {
     if (!/Factory Location/i.test(w.currentNode.data)) continue;
@@ -98,12 +115,12 @@ LOCATION = r"""job => {
       const t = e.innerText || '';
       const no = t.match(/Job No:\s*(J[\d-]+)/i);
       if (!no) continue;
-      const loc = t.match(/Factory Location:[^\S\n]*\n?[^\S\n]*([^\n]+)/i);
-      if (no[1].toUpperCase() === job && loc) return loc[1].trim();
+      const place = line(t, 'Factory Location');
+      if (no[1].toUpperCase() === job && place) return {place, title: line(t, 'Job title')};
       break;
     }
   }
-  return '';
+  return null;
 }"""
 
 # Finds and tags the "next page" control. Never one inside a job's row or a calendar.
@@ -149,6 +166,10 @@ RECORD = r"""() => {
 }"""
 
 
+# What Excel answers while a cell is being edited or a box is open
+BUSY = (-2147418111, -2147417846, -2146777998)
+
+
 def excel(action):
     """Do something in Excel, waiting if it's busy (e.g. you're typing in a cell).
     A busy Excel can also answer a name lookup with nothing, which pywin32 reports as
@@ -158,7 +179,7 @@ def excel(action):
         try:
             return action()
         except pywintypes.com_error as e:
-            if e.hresult not in (-2147418111, -2147417846, -2146777998):
+            if e.hresult not in BUSY:
                 raise
         except AttributeError as e:
             if not str(e).startswith("<unknown>."):
@@ -172,26 +193,83 @@ def excel(action):
         time.sleep(1)
 
 
+def excel_window(hwnd):
+    """Excel's own object for one of its workbook windows."""
+    found = ctypes.c_void_p()
+    iid = (ctypes.c_byte * 16).from_buffer_copy(bytes(pythoncom.IID_IDispatch))
+    ctypes.oledll.oleacc.AccessibleObjectFromWindow(
+        wintypes.HWND(hwnd), wintypes.DWORD(0xFFFFFFF0), ctypes.byref(iid), ctypes.byref(found))
+    try:
+        return win32com.client.Dispatch(pythoncom.ObjectFromAddress(found.value, pythoncom.IID_IDispatch))
+    finally:  # let go of the first hold on it (pywin32 has its own), else Excel stays on, hidden, once closed
+        ctypes.WINFUNCTYPE(ctypes.c_ulong)(2, "Release")(found)
+
+
+def open_workbooks():
+    """The workbooks in every Excel on screen: ([(workbook, name, read-only, folder)], whether an
+    Excel was too busy to answer, [names open in Protected View]).
+    Windows' own "active Excel" isn't asked: it names only one, which can be a hidden, empty Excel
+    that File Explorer or Outlook runs to preview a file, and then no workbook was ever found
+    (31 Dec 2026). A hidden Excel (a preview, the Warehouse app at work) is never listed."""
+    windows = []
+    win32gui.EnumWindows(lambda h, _: windows.append(h), None)
+    books, asked, busy, protected = [], set(), False, []
+    for hwnd in windows:
+        try:
+            if win32gui.GetClassName(hwnd) != "XLMAIN" or not win32gui.IsWindowVisible(hwnd):
+                continue
+            title = win32gui.GetWindowText(hwnd)
+            view = re.search(r"\W*protected view\b", title, re.I)
+            if view:  # can't be read or written until Enable Editing is clicked
+                protected.append(title[:view.start()].strip() or title)
+                continue
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            desk = win32gui.FindWindowEx(hwnd, 0, "XLDESK", None)
+            sheet = win32gui.FindWindowEx(desk, 0, "EXCEL7", None) if desk else 0
+        except pywintypes.error:  # closed in the meantime
+            continue
+        if not sheet or pid in asked:
+            continue
+        try:
+            found = [(b, b.Name, b.ReadOnly, b.Path) for b in excel_window(sheet).Application.Workbooks]
+        except (pywintypes.com_error, AttributeError, OSError) as e:
+            if getattr(e, "hresult", None) in BUSY or str(e).startswith("<unknown>."):
+                asked.add(pid)
+                busy = True
+            continue  # anything else: another window of the same Excel may answer
+        asked.add(pid)
+        books += found
+    return books, busy, protected
+
+
 def pick_workbook():
     """Choose from the workbooks open in Excel right now."""
+    told = False
     while True:
-        try:
-            app = win32com.client.GetActiveObject("Excel.Application")
-            books = excel(lambda: list(app.Workbooks))
-        except pywintypes.com_error:
-            books = []
+        books, busy, protected = open_workbooks()
+        if busy and not books:
+            if not told:
+                print("Excel is busy. Finish typing in the cell or close any open box...")
+                told = True
+            time.sleep(1)
+            continue
+        told = False
+        if protected:
+            print(f"In Protected View, can't be used yet: {', '.join(protected)}\n"
+                  "  Click Enable Editing in Excel first.")
         if not books:
-            input("No open workbook found. Open it in Excel (click Enable Editing if you "
-                  "see that), then press Enter... ")
+            input("No open workbook found. Open it in Excel, then press Enter... ")
             continue
         print("Workbooks open in Excel:")
-        for i, b in enumerate(books, 1):
-            print(f"  {i}. {b.Name}{'  (read-only)' if b.ReadOnly else ''}")
+        for i, (_, name, read_only, _) in enumerate(books, 1):
+            print(f"  {i}. {name}{'  (read-only)' if read_only else ''}")
+        if busy:
+            print("  Another Excel is busy (a cell being edited, or a box open): its workbooks aren't listed.")
         answer = input("Type a number, or press Enter to refresh the list: ").strip()
         if not (answer.isdigit() and 1 <= int(answer) <= len(books)):
             continue
-        book = books[int(answer) - 1]
-        if book.ReadOnly or not book.Path:
+        book, _, read_only, folder = books[int(answer) - 1]
+        if read_only or not folder:
             print("That one can't be saved: it's read-only or has never been saved.\n")
             continue
         return book
@@ -207,11 +285,24 @@ def sheet_rows(ws):
     return [()] * (used.Row - 1) + [left + tuple(row) for row in values]
 
 
+def written(grid, rows, col):
+    """{job: what an earlier run put in this column} (col None: no such column yet). Only rows of one
+    job: a row standing for several has their values joined, which are nobody's own."""
+    out = {}
+    for r, js in rows.items():
+        value = grid[r - 1][col - 1] if col and len(grid[r - 1]) >= col else None
+        text = " ".join(str(value).split()) if value is not None else ""
+        if len(js) == 1 and "-" in js[0] and text:
+            out[js[0]] = text
+    return out
+
+
 def read_jobs(book, sheet):
     """Reads the job tab. Returns a dict with:
     name, rows {row: [jobs]}, packs [(heading, [jobs])], cols {header: column},
     head (row for the headers), last_col (the last one used, the shared notes left
-    out) and shared (the column of Packing Sheets' "Shared with" notes, or None)."""
+    out), shared (the column of Packing Sheets' "Shared with" notes, or None), and known and
+    titles ({job: Factory Location} and {job: Description} an earlier run wrote)."""
     every = [ws.Name for ws in book.Worksheets]
     names = [sheet] if sheet else ([n for n in every if "job" in n.lower()] or every)
     for name in names:
@@ -263,16 +354,13 @@ def read_jobs(book, sheet):
             if head is None:  # just above the first job, else the nearest spare row
                 above = [r for r in other if r < min(rows)]
                 head = max(above) if above else min(other, default=max(rows) + 1)
-            # Factory Locations an earlier run wrote (a job has one, and it doesn't change): those jobs
-            # aren't hovered again. Only a row of one job, so a joined "Large / Small" is never split
-            known, loc = {}, cols.get("Factory Location")
-            for r, js in rows.items():
-                value = grid[r - 1][loc - 1] if loc and len(grid[r - 1]) >= loc else None
-                text = " ".join(str(value).split()) if value is not None else ""
-                if len(js) == 1 and "-" in js[0] and text and " / " not in text:
-                    known[js[0]] = text
+            # What an earlier run wrote (a job has one Factory Location and one title): those jobs aren't
+            # hovered again
             return dict(name=name, rows=rows, packs=[p for p in packs if p[1]],
-                        cols=cols, head=head, last_col=last_col, shared=shared, known=known)
+                        cols=cols, head=head, last_col=last_col, shared=shared,
+                        known={j: t for j, t in written(grid, rows, cols.get("Factory Location")).items()
+                               if " / " not in t},
+                        titles=written(grid, rows, cols.get("Description")))
     sys.exit(f"No job numbers found in: {', '.join(names)}. Try --sheet \"tab name\".")
 
 
@@ -614,8 +702,8 @@ def next_page(page, term, current, before):
     return {}
 
 
-def location(page, job):
-    """Hover over the job number (no click) and read Factory Location from the box."""
+def job_box(page, job):
+    """Hover over the job number (no click) and read the box: (Factory Location, Job title)."""
     exact = re.compile(rf"^\s*{re.escape(job)}\s*$", re.I)
     for _ in range(2):
         for frame in page.frames:
@@ -629,15 +717,15 @@ def location(page, job):
                 for _ in range(20):
                     page.wait_for_timeout(150)
                     for f in page.frames:
-                        found = f.evaluate(LOCATION, job)
+                        found = f.evaluate(BOX, job)
                         if found:
-                            return found
+                            return found["place"], found["title"]
             except Error:
                 continue
-    return ""
+    return "", ""
 
 
-def look_up(page, base, steps, jobs, seen, places):
+def look_up(page, base, steps, jobs, seen, places, titles):
     """Search one series and read every page needed. Returns pages read."""
     listed = [j for j in jobs if j.startswith(base + "-")]
     hits, pages = search(page, base, steps), 0
@@ -648,8 +736,10 @@ def look_up(page, base, steps, jobs, seen, places):
         # stands for whatever printIQ has under it.
         want = [j for j in hits if j in jobs or not listed]
         for job in want:
-            if not places.get(job):  # already in the sheet from an earlier run: no hover needed
-                places[job] = location(page, job)
+            if not places.get(job) or not titles.get(job):  # both in the sheet already: no hover needed
+                place, title = job_box(page, job)
+                places[job] = place or places.get(job, "")
+                titles[job] = title or titles.get(job, "")
         if (all(j in seen for j in listed) if listed else base in seen) or pages >= 100:
             break
         hits = next_page(page, base, pages, hits)
@@ -698,35 +788,63 @@ def pack_report(packs, jobs, seen, places, checked):
 
 
 def fill(book, tab, results):
-    """Write {row: (status, location, ready)} into the open workbook. Packing Sheets'
+    """Write {row: (status, location, description, ready)} into the open workbook. Packing Sheets'
     "Shared with" notes move to the right end, after the status columns, first: every
-    other cell of a row gets its green or red, the notes keep their own colour."""
-    ws = book.Worksheets(tab["name"])
-    cols, spare = dict(tab["cols"]), tab["last_col"] + 1  # last_col leaves the notes out
+    other cell of a row gets its green or red, the notes keep their own colour.
+    A sheet from before there was a Description gets one, left of its Last Updated.
+    Each change waits for a busy Excel on its own: done again from the top, a column would be
+    put in or moved twice."""
+    ws = excel(lambda: book.Worksheets(tab["name"]))
+    cols, last_col, shared = dict(tab["cols"]), tab["last_col"], tab.get("shared")  # last_col leaves the notes out
     new = [h for h in HEADERS if h not in cols]
+    stamp_col = cols.get("Last Updated")
+    if stamp_col and "Description" not in cols:
+        def clear_copy():  # else Excel puts in the cells you last copied, not an empty column
+            book.Application.CutCopyMode = False
+        excel(clear_copy)
+        excel(lambda: ws.Columns(stamp_col).Insert())
+        cols = {h: c + (c >= stamp_col) for h, c in cols.items()}
+        cols["Description"] = stamp_col
+        last_col += 1
+        if shared and shared >= stamp_col:
+            shared += 1
+    spare = last_col + 1
     for h in new:
-        cols[h], spare = spare, spare + 1
-    last = max(tab["last_col"], *cols.values())
-    shared = tab.get("shared")
+        if h not in cols:
+            cols[h], spare = spare, spare + 1
+    last = max(last_col, *cols.values())
     if shared and shared <= last:
         # Moved whole (values, colours, borders, width): the cells left behind are empty
-        width = ws.Columns(shared).ColumnWidth
-        ws.Columns(shared).Cut(ws.Columns(last + 1))
-        ws.Columns(last + 1).ColumnWidth = width
+        width = excel(lambda: ws.Columns(shared).ColumnWidth)
+        excel(lambda: ws.Columns(shared).Cut(ws.Columns(last + 1)))
+
+        def keep_width():
+            ws.Columns(last + 1).ColumnWidth = width
+        excel(keep_width)
     for h in new:
-        ws.Cells(tab["head"], cols[h]).Value = h
-        ws.Columns(cols[h]).ColumnWidth = 24
+        def heading(h=h):
+            ws.Cells(tab["head"], cols[h]).Value = h
+        excel(heading)
     now = (datetime.now() - datetime(1899, 12, 30)).total_seconds() / 86400
-    for r, (status, place, good) in results.items():
-        def write(r=r, status=status, place=place, good=good):
+    for r, (status, place, title, good) in results.items():
+        def write(r=r, status=status, place=place, title=title, good=good):
             ws.Cells(r, cols["Status"]).Value = status
             ws.Cells(r, cols["Factory Location"]).Value = place
+            # Typed by people in printIQ: the ' keeps it as text ("=..." is no formula, "1/2" no date)
+            ws.Cells(r, cols["Description"]).Value = "'" + title if title else None
             stamp = ws.Cells(r, cols["Last Updated"])
             stamp.NumberFormat = "dd/mm/yyyy hh:mm"
             stamp.Value2 = now  # Excel's own date number
             ws.Range(ws.Cells(r, 1), ws.Cells(r, last)).Interior.Color = (
                 GREEN if good else RED)
         excel(write)
+    used = [tab["head"], *tab["rows"]]
+    for h in HEADERS:
+        def size(c=cols[h], bold=h in BOLD):  # said for each: a column put in copies its neighbour's
+            font = ws.Range(ws.Cells(min(used), c), ws.Cells(max(used), c)).Font
+            font.Size, font.Bold = FONT_SIZE, bold
+            ws.Columns(c).AutoFit()
+        excel(size)
 
 
 def main():
@@ -749,7 +867,7 @@ def main():
           f"{len(bases)} series to search")
     DATA.mkdir(parents=True, exist_ok=True)
 
-    allowed = {urlparse(BOARD).hostname, *a.allow}
+    allowed = {urlparse(BOARD).hostname, *PRINTIQ_FILES, *a.allow}
     blocked = set()
 
     def refuse(host):
@@ -821,14 +939,15 @@ def main():
         else:
             steps = json.loads(CONTROLS.read_text())
 
-        # Factory Locations already in the sheet: only the jobs without one are hovered over
-        seen, places, checked = {}, dict(tab["known"]), set()
-        if tab["known"]:
-            print(f"{len(tab['known'])} job numbers already have their Factory Location: not hovered again")
+        # Already in the sheet: only the jobs without a Factory Location or Description are hovered over
+        seen, places, titles, checked = {}, dict(tab["known"]), dict(tab["titles"]), set()
+        both = places.keys() & titles.keys()
+        if both:
+            print(f"{len(both)} job numbers already have their Factory Location and Description: not hovered again")
         try:
             for i, base in enumerate(bases, 1):
                 print(f"[{i}/{len(bases)}] {base}", end=" ", flush=True)
-                pages = look_up(page, base, steps, jobs, seen, places)
+                pages = look_up(page, base, steps, jobs, seen, places, titles)
                 if not on_board(page):
                     print("Logged out or moved off the board, stopping early.")
                     break
@@ -860,8 +979,9 @@ def main():
                     join = lambda vals: " / ".join(dict.fromkeys(v for v in vals if v))
                     results[r] = (join(seen.get(i) or "NOT FOUND" for i in items),
                                   join(places.get(i, "") for i in items),
+                                  join(titles.get(i, "") for i in items),
                                   all(is_ready(i, seen, places) for i in items))
-                excel(lambda: fill(book, tab, results))
+                fill(book, tab, results)
                 excel(lambda: book.Save())
         browser.close()
 
@@ -870,7 +990,10 @@ def main():
     blank = [j for j in jobs if j in seen and not places.get(j)]
     if blank:
         print(f"\nFactory location couldn't be read for: {', '.join(blank)}")
-    green = sum(r[2] for r in results.values())
+    untitled = [j for j in jobs if j in seen and not titles.get(j) and j not in blank]
+    if untitled:
+        print(f"\nNo description (Job title) in printIQ for: {', '.join(untitled)}")
+    green = sum(r[-1] for r in results.values())
     print(f"\nSaved in {name}: {green} rows green, {len(results) - green} red, "
           f"{len(tab['rows']) - len(results)} not searched")
     print(f"Sites contacted: {', '.join(sorted(allowed))}")
